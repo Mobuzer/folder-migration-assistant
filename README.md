@@ -18,16 +18,18 @@
 - **本机软件识别**：识别已安装软件和开始菜单快捷方式程序，展示关联关系；安装版软件目录只读展示、禁止迁移。
 - **目标位置保护**：系统目录和已安装软件目录拦截，OneDrive 同步提示，目标盘剩余空间估算。
 - **双语安装程序**：启动时可选「中文 / English」，安装中文版或纯英文版；按当前用户安装，创建桌面与开始菜单快捷方式并注册卸载信息，卸载后清理程序目录、快捷方式与注册表，保留用户迁移数据。
+- **内置更新渠道**：主界面底栏显示当前版本与「检查更新 / Check for Updates」，内置指向 GitHub Releases 的官方更新渠道；发现新版本后展示更新说明，可下载安装包、校验 SHA-256 并启动安装器。
 
 ## 下载
 
-在 [Releases](https://github.com/Mobuzer/folder-migration-assistant/releases) 下载 `v0.1.0`：
+在 [Releases](https://github.com/Mobuzer/folder-migration-assistant/releases) 下载 `v0.1.1`：
 
 | 文件 | 说明 |
 | --- | --- |
-| `FolderMigrationAssistant-v0.1.0-Setup.exe` | 安装程序（推荐）：启动时选择中文或 English，自动安装对应版本 |
-| `FolderMigrationAssistant-v0.1.0-zh-portable.zip` | 中文便携包，解压后直接运行 `Folder Migration Assistant.exe` |
-| `FolderMigrationAssistant-v0.1.0-en-portable.zip` | English 便携包，解压后直接运行 `Folder Migration Assistant.exe` |
+| `FolderMigrationAssistant-v0.1.1-Setup.exe` | 安装程序（推荐）：启动时选择中文或 English，自动安装对应版本 |
+| `FolderMigrationAssistant-v0.1.1-zh-portable.zip` | 中文便携包，解压后直接运行 `Folder Migration Assistant.exe` |
+| `FolderMigrationAssistant-v0.1.1-en-portable.zip` | English 便携包，解压后直接运行 `Folder Migration Assistant.exe` |
+| `RELEASE_NOTES-v0.1.1.md` | 本版更新说明 |
 | `SHA256SUMS.txt` | 发布包 SHA-256 校验和 |
 
 安装程序未做商业代码签名，首次运行 Windows SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可；建议用 `SHA256SUMS.txt` 核对文件完整性。
@@ -38,6 +40,7 @@
 2. 选择要迁移的文件夹，设置目标父文件夹，点击预演，确认检查结果后执行迁移。
 3. 迁移前请关闭正在使用该文件夹的程序；程序不会自动结束进程。
 4. 迁移完成后，可在底部「迁移记录」查看日志与报告，或使用「撤销上次迁移」恢复。
+5. 需要升级时点击底部「检查更新 / Check for Updates」；下载的安装包会先校验 SHA-256，再启动安装程序。更新检查与下载需要访问 GitHub。
 
 ## 构建
 

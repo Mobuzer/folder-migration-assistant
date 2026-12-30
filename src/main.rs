@@ -3,6 +3,7 @@ mod handles;
 mod migrate;
 mod refs;
 mod software;
+mod update;
 mod util;
 
 use std::cell::{Cell, RefCell};
@@ -258,6 +259,7 @@ struct AppState {
     history_all: RefCell<Vec<migrate::HistoryItem>>,
     history_query: RefCell<String>,
     sort_mode: Cell<i32>,
+    pending_update: RefCell<Option<update::UpdateInfo>>,
 }
 
 fn size_key(path: &str) -> String {
@@ -2021,7 +2023,9 @@ fn main() {
         history_all: RefCell::new(Vec::new()),
         history_query: RefCell::new(String::new()),
         sort_mode: Cell::new(0),
+        pending_update: RefCell::new(None),
     });
+    ui.set_version_text(format!("v{}", update::CURRENT_VERSION).into());
 
     STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
     queue_missing_row_sizes(&state);
@@ -2049,6 +2053,124 @@ fn main() {
                 *st_ui.software_all.borrow_mut() = list.clone();
                 let query = st_ui.software_query.borrow().clone();
                 apply_software_filter(&st_ui, &query);
+            });
+        });
+    }
+
+    // check-update
+    {
+        let st = state.clone();
+        ui.on_check_update(move || {
+            if st.ui.get_busy() {
+                return;
+            }
+            st.ui.set_busy_text("正在检查更新…".into());
+            st.ui.set_busy_progress(-1);
+            st.ui.set_busy(true);
+            let ui_weak = st.ui.as_weak();
+            std::thread::spawn(move || {
+                let res = update::check_latest();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if ui_weak.upgrade().is_none() {
+                        return;
+                    }
+                    let st2 = current_state();
+                    st2.ui.set_busy(false);
+                    match res {
+                        Err(e) => show_result(&st2, "检查更新失败", &e, false),
+                        Ok(info) => {
+                            if update::is_newer(&info.tag, update::CURRENT_VERSION) {
+                                let notes = if info.body.trim().is_empty() {
+                                    "（该版本没有提供更新说明，可打开 Release 页面查看。）".to_string()
+                                } else {
+                                    info.body.trim().to_string()
+                                };
+                                let msg = format!(
+                                    "当前版本：v{}\n最新版本：{}\n\n{}\n\n发布页面：{}\n\n点击“下载并安装”后，程序会下载安装程序并校验 SHA-256；校验通过后自动启动安装程序，当前程序随之退出。",
+                                    update::CURRENT_VERSION,
+                                    info.tag,
+                                    notes,
+                                    if info.html_url.is_empty() {
+                                        format!("https://github.com/{}/releases", update::UPDATE_REPO)
+                                    } else {
+                                        info.html_url.clone()
+                                    }
+                                );
+                                st2.ui
+                                    .set_update_title(format!("发现新版本 {}", info.tag).into());
+                                st2.ui.set_update_message(msg.into());
+                                st2.ui.set_update_can_install(true);
+                                *st2.pending_update.borrow_mut() = Some(info);
+                                st2.ui.set_update_open(true);
+                            } else {
+                                *st2.pending_update.borrow_mut() = None;
+                                show_result(
+                                    &st2,
+                                    "检查更新",
+                                    &format!(
+                                        "当前已是最新版 v{}。\n\n更新渠道：https://github.com/{}/releases",
+                                        update::CURRENT_VERSION,
+                                        update::UPDATE_REPO
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // close-update
+    {
+        let st = state.clone();
+        ui.on_close_update(move || {
+            st.ui.set_update_open(false);
+            st.ui.set_update_can_install(false);
+        });
+    }
+
+    // install-update
+    {
+        let st = state.clone();
+        ui.on_install_update(move || {
+            if st.ui.get_busy() {
+                return;
+            }
+            let Some(info) = st.pending_update.borrow().clone() else {
+                show_result(&st, "无法更新", "没有可安装的更新信息。", false);
+                return;
+            };
+            st.ui.set_update_open(false);
+            st.ui.set_update_can_install(false);
+            st.ui.set_busy_text("正在下载更新安装程序…".into());
+            st.ui.set_busy_progress(-1);
+            st.ui.set_busy(true);
+            let ui_weak = st.ui.as_weak();
+            std::thread::spawn(move || {
+                let res = update::download_update(&info);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if ui_weak.upgrade().is_none() {
+                        return;
+                    }
+                    let st2 = current_state();
+                    match res {
+                        Err(e) => {
+                            st2.ui.set_busy(false);
+                            show_result(&st2, "下载更新失败", &e, false);
+                        }
+                        Ok(path) => match update::launch_installer(&path) {
+                            Err(e) => {
+                                st2.ui.set_busy(false);
+                                show_result(&st2, "启动安装程序失败", &e, false);
+                            }
+                            Ok(()) => {
+                                std::process::exit(0);
+                            }
+                        },
+                    }
+                });
             });
         });
     }

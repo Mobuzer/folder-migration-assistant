@@ -287,7 +287,7 @@ fn do_install(dir: &Path, en: bool, desktop: bool, weak: &slint::Weak<SetupWindo
     let dir_text = dir.to_string_lossy().to_string();
     let uninst_cmd = format!("\"{}\" --uninstall", uninst_path.display());
     reg_add(UNINSTALL_KEY, "DisplayName", "REG_SZ", "Folder Migration Assistant")?;
-    reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", "0.1.0")?;
+    reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", "0.1.1")?;
     reg_add(UNINSTALL_KEY, "InstallLocation", "REG_SZ", &dir_text)?;
     reg_add(UNINSTALL_KEY, "DisplayIcon", "REG_SZ", &format!("{},0", exe_path.display()))?;
     reg_add(UNINSTALL_KEY, "UninstallString", "REG_SZ", &uninst_cmd)?;

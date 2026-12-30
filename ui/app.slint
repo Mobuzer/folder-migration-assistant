@@ -485,6 +485,7 @@ export component AppWindow inherits Window {
     changed confirm-open => { key_scope.focus(); }
     changed undo-open => { key_scope.focus(); }
     changed result-open => { key_scope.focus(); }
+    changed update-open => { key_scope.focus(); }
 
     in-out property <[FolderRow]> folders: [];
     in-out property <int> folders-total: 0;
@@ -502,6 +503,7 @@ export component AppWindow inherits Window {
     in-out property <string> busy-text: "正在扫描…";
     in-out property <int> busy-progress: -1;
     in-out property <string> status-text: "就绪";
+    in-out property <string> version-text: "";
     in-out property <[DriveChip]> drives: [];
     in-out property <[TargetDrive]> target-drives: [];
     in-out property <string> target-parent: "";
@@ -536,6 +538,10 @@ export component AppWindow inherits Window {
     in-out property <string> result-log-dir: "";
     in-out property <string> result-open-path: "";
     in-out property <int> result-text-height: 40;
+    in-out property <bool> update-open: false;
+    in-out property <string> update-title: "";
+    in-out property <string> update-message: "";
+    in-out property <bool> update-can-install: false;
     in-out property <string> left-hint: "点击“打开文件夹”，或点上面的磁盘按钮扫描被占用的文件夹";
     property <string> folder-empty-text: root.folders-total <= 0 ? root.left-hint : (root.only-migratable ? (root.folder-query == "" ? "当前列表没有可直接迁移的文件夹，可取消“仅可迁移”查看全部。" : "没有同时符合搜索和“仅可迁移”的文件夹，试试清空搜索或取消筛选。") : "没有匹配的文件夹，换个关键词或清空搜索再试一次。");
 
@@ -552,6 +558,9 @@ export component AppWindow inherits Window {
         && root.drag-y >= 70px && root.drag-y <= root.height - 44px;
 
     callback open-folder();
+    callback check-update();
+    callback close-update();
+    callback install-update();
     callback scan-drive(string);
     callback refresh-drives();
     callback select-folder(string);
@@ -609,6 +618,10 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape && !root.busy) {
+                if (root.update-open) {
+                    root.close-update();
+                    return accept;
+                }
                 if (root.result-open) {
                     root.close-result();
                     return accept;
@@ -1680,6 +1693,19 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
+                    Text {
+                        text: root.version-text;
+                        font-size: 12px;
+                        color: #777777;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                    MonoButton {
+                        btn-label: "检查更新";
+                        small: true;
+                        enabled: !root.busy;
+                        clicked => { root.check-update(); }
+                    }
                     MonoButton {
                         btn-label: "迁移记录";
                         small: true;
@@ -2475,6 +2501,74 @@ export component AppWindow inherits Window {
                             btn-label: root.result-ok ? "完成" : "知道了";
                             primary: true;
                             clicked => { root.close-result(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Update modal
+        if root.update-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+            TouchArea { clicked => {} }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 620px;
+                height: min(620px, root.height - 80px);
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+                VerticalLayout {
+                    x: 20px;
+                    y: 16px;
+                    width: parent.width - 40px;
+                    height: parent.height - 32px;
+                    spacing: 12px;
+                    Text {
+                        text: root.update-title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: 100%;
+                        background: transparent;
+                        clip: true;
+                        Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-width: parent.width - 14px;
+                            content-height: update_text.preferred-height;
+                            interactive: true;
+                            update_text := Text {
+                                text: root.update-message;
+                                font-size: 13px;
+                                color: #333333;
+                                wrap: word-wrap;
+                                line-height-factor: 1.4;
+                                width: parent.width - 14px;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "稍后";
+                            enabled: !root.busy;
+                            clicked => { root.close-update(); }
+                        }
+                        MonoButton {
+                            btn-label: "下载并安装";
+                            primary: true;
+                            enabled: root.update-can-install && !root.busy;
+                            clicked => { root.install-update(); }
                         }
                     }
                 }
