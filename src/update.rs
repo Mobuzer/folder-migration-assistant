@@ -13,6 +13,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Built-in update channel: public GitHub repository of this program.
 pub const UPDATE_REPO: &str = "Mobuzer/folder-migration-assistant";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The English build rewrites this marker through locales/en.map.
+pub const APP_LOCALE_MARKER: &str = "fma-locale-zh";
 
 #[derive(Clone, Debug, Default)]
 pub struct UpdateAsset {
@@ -305,11 +307,21 @@ pub fn download_update(info: &UpdateInfo) -> Result<PathBuf, String> {
     Ok(out_path)
 }
 
-pub fn launch_installer(path: &Path) -> Result<(), String> {
+pub fn launch_installer(path: &Path, install_dir: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err("下载的安装程序不存在".to_string());
     }
+    let lang = if APP_LOCALE_MARKER == "fma-locale-en" {
+        "en"
+    } else {
+        "zh"
+    };
     Command::new(path)
+        .arg("--silent-update")
+        .arg("--update-dir")
+        .arg(install_dir)
+        .arg("--lang")
+        .arg(lang)
         .current_dir(std::env::temp_dir())
         .spawn()
         .map(|_| ())

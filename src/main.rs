@@ -2057,16 +2057,21 @@ fn main() {
         });
     }
 
-    // check-update
+    // check-update: opened from the underlined footer version link.
     {
         let st = state.clone();
         ui.on_check_update(move || {
-            if st.ui.get_busy() {
+            if st.ui.get_busy() || st.ui.get_update_busy() {
                 return;
             }
-            st.ui.set_busy_text("正在检查更新…".into());
-            st.ui.set_busy_progress(-1);
-            st.ui.set_busy(true);
+            *st.pending_update.borrow_mut() = None;
+            st.ui.set_update_title("检查更新".into());
+            st.ui.set_update_message("正在检查最新版本…".into());
+            st.ui.set_update_status("".into());
+            st.ui.set_update_action_label("请稍候".into());
+            st.ui.set_update_can_install(false);
+            st.ui.set_update_busy(true);
+            st.ui.set_update_open(true);
             let ui_weak = st.ui.as_weak();
             std::thread::spawn(move || {
                 let res = update::check_latest();
@@ -2075,9 +2080,15 @@ fn main() {
                         return;
                     }
                     let st2 = current_state();
-                    st2.ui.set_busy(false);
+                    st2.ui.set_update_busy(false);
                     match res {
-                        Err(e) => show_result(&st2, "检查更新失败", &e, false),
+                        Err(e) => {
+                            st2.ui.set_update_title("检查更新".into());
+                            st2.ui.set_update_message("检查更新失败。".into());
+                            st2.ui.set_update_status(e.into());
+                            st2.ui.set_update_action_label("完成".into());
+                            st2.ui.set_update_can_install(false);
+                        }
                         Ok(info) => {
                             if update::is_newer(&info.tag, update::CURRENT_VERSION) {
                                 let notes = if info.body.trim().is_empty() {
@@ -2086,7 +2097,7 @@ fn main() {
                                     info.body.trim().to_string()
                                 };
                                 let msg = format!(
-                                    "当前版本：v{}\n最新版本：{}\n\n{}\n\n发布页面：{}\n\n点击“下载并安装”后，程序会下载安装程序并校验 SHA-256；校验通过后自动启动安装程序，当前程序随之退出。",
+                                    "当前版本：v{}\n最新版本：{}\n\n更新说明\n{}\n\n发布页面：{}",
                                     update::CURRENT_VERSION,
                                     info.tag,
                                     notes,
@@ -2099,21 +2110,26 @@ fn main() {
                                 st2.ui
                                     .set_update_title(format!("发现新版本 {}", info.tag).into());
                                 st2.ui.set_update_message(msg.into());
+                                st2.ui.set_update_status(
+                                    "点击“立即更新”后会自动下载、校验并完成安装，无需手动操作。".into(),
+                                );
+                                st2.ui.set_update_action_label("立即更新".into());
                                 st2.ui.set_update_can_install(true);
                                 *st2.pending_update.borrow_mut() = Some(info);
-                                st2.ui.set_update_open(true);
                             } else {
                                 *st2.pending_update.borrow_mut() = None;
-                                show_result(
-                                    &st2,
-                                    "检查更新",
-                                    &format!(
+                                st2.ui.set_update_title("检查更新".into());
+                                st2.ui.set_update_message(
+                                    format!(
                                         "当前已是最新版 v{}。\n\n更新渠道：https://github.com/{}/releases",
                                         update::CURRENT_VERSION,
                                         update::UPDATE_REPO
-                                    ),
-                                    true,
+                                    )
+                                    .into(),
                                 );
+                                st2.ui.set_update_status("".into());
+                                st2.ui.set_update_action_label("完成".into());
+                                st2.ui.set_update_can_install(false);
                             }
                         }
                     }
@@ -2126,27 +2142,28 @@ fn main() {
     {
         let st = state.clone();
         ui.on_close_update(move || {
+            if st.ui.get_update_busy() {
+                return;
+            }
             st.ui.set_update_open(false);
             st.ui.set_update_can_install(false);
+            *st.pending_update.borrow_mut() = None;
         });
     }
 
-    // install-update
+    // install-update: download, verify, launch silent updater, then let it replace and relaunch us.
     {
         let st = state.clone();
         ui.on_install_update(move || {
-            if st.ui.get_busy() {
+            if st.ui.get_busy() || st.ui.get_update_busy() {
                 return;
             }
             let Some(info) = st.pending_update.borrow().clone() else {
-                show_result(&st, "无法更新", "没有可安装的更新信息。", false);
                 return;
             };
-            st.ui.set_update_open(false);
-            st.ui.set_update_can_install(false);
-            st.ui.set_busy_text("正在下载更新安装程序…".into());
-            st.ui.set_busy_progress(-1);
-            st.ui.set_busy(true);
+            st.ui.set_update_busy(true);
+            st.ui.set_update_action_label("正在下载…".into());
+            st.ui.set_update_status("正在下载安装包并校验 SHA-256…".into());
             let ui_weak = st.ui.as_weak();
             std::thread::spawn(move || {
                 let res = update::download_update(&info);
@@ -2157,18 +2174,30 @@ fn main() {
                     let st2 = current_state();
                     match res {
                         Err(e) => {
-                            st2.ui.set_busy(false);
-                            show_result(&st2, "下载更新失败", &e, false);
+                            st2.ui.set_update_busy(false);
+                            st2.ui.set_update_action_label("重试".into());
+                            st2.ui.set_update_status(format!("下载更新失败：{}", e).into());
                         }
-                        Ok(path) => match update::launch_installer(&path) {
-                            Err(e) => {
-                                st2.ui.set_busy(false);
-                                show_result(&st2, "启动安装程序失败", &e, false);
+                        Ok(path) => {
+                            st2.ui.set_update_action_label("正在安装…".into());
+                            st2.ui
+                                .set_update_status("下载完成，正在自动安装更新…".into());
+                            let install_dir = std::env::current_exe()
+                                .ok()
+                                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                                .unwrap_or_else(std::env::temp_dir);
+                            match update::launch_installer(&path, &install_dir) {
+                                Err(e) => {
+                                    st2.ui.set_update_busy(false);
+                                    st2.ui.set_update_action_label("重试".into());
+                                    st2.ui
+                                        .set_update_status(format!("启动自动更新失败：{}", e).into());
+                                }
+                                Ok(()) => {
+                                    std::process::exit(0);
+                                }
                             }
-                            Ok(()) => {
-                                std::process::exit(0);
-                            }
-                        },
+                        }
                     }
                 });
             });

@@ -134,6 +134,44 @@ component MonoButton inherits Rectangle {
     }
 }
 
+// The footer version is a quiet underlined link that opens the update panel.
+component FooterVersionLink inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 28px;
+    width: version_label.preferred-width + 12px;
+    background: transparent;
+
+    version_label := Text {
+        x: 6px;
+        y: 3px;
+        width: parent.width - 12px;
+        height: 20px;
+        text: root.label;
+        font-size: 12px;
+        color: !root.enabled ? #aaaaaa : (touch.has-hover ? #444444 : #888888);
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        x: 6px;
+        y: 22px;
+        width: parent.width - 12px;
+        height: 1px;
+        background: !root.enabled ? #d0d0d0 : (touch.has-hover ? #666666 : #b5b5b5);
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
 // Compact drive button with a thin monochrome capacity bar. Same 34px height
 // as the toolbar MonoButton so the toolbar stays aligned.
 component DriveButton inherits Rectangle {
@@ -541,7 +579,10 @@ export component AppWindow inherits Window {
     in-out property <bool> update-open: false;
     in-out property <string> update-title: "";
     in-out property <string> update-message: "";
+    in-out property <string> update-status: "";
+    in-out property <string> update-action-label: "完成";
     in-out property <bool> update-can-install: false;
+    in-out property <bool> update-busy: false;
     in-out property <string> left-hint: "点击“打开文件夹”，或点上面的磁盘按钮扫描被占用的文件夹";
     property <string> folder-empty-text: root.folders-total <= 0 ? root.left-hint : (root.only-migratable ? (root.folder-query == "" ? "当前列表没有可直接迁移的文件夹，可取消“仅可迁移”查看全部。" : "没有同时符合搜索和“仅可迁移”的文件夹，试试清空搜索或取消筛选。") : "没有匹配的文件夹，换个关键词或清空搜索再试一次。");
 
@@ -1693,16 +1734,8 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
-                    Text {
-                        text: root.version-text;
-                        font-size: 12px;
-                        color: #777777;
-                        vertical-alignment: center;
-                        horizontal-alignment: right;
-                    }
-                    MonoButton {
-                        btn-label: "检查更新";
-                        small: true;
+                    FooterVersionLink {
+                        label: root.version-text;
                         enabled: !root.busy;
                         clicked => { root.check-update(); }
                     }
@@ -2517,7 +2550,7 @@ export component AppWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: 620px;
-                height: min(620px, root.height - 80px);
+                height: root.update-can-install ? min(620px, root.height - 80px) : min(250px, root.height - 80px);
                 background: #ffffff;
                 border-width: 1px;
                 border-color: #111111;
@@ -2556,19 +2589,31 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    if root.update-status != "" : Text {
+                        text: root.update-status;
+                        font-size: 12px;
+                        color: #666666;
+                        wrap: word-wrap;
+                        line-height-factor: 1.35;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle { horizontal-stretch: 1; }
-                        MonoButton {
+                        if root.update-can-install && !root.update-busy : MonoButton {
                             btn-label: "稍后";
-                            enabled: !root.busy;
                             clicked => { root.close-update(); }
                         }
-                        MonoButton {
-                            btn-label: "下载并安装";
+                        if root.update-can-install : MonoButton {
+                            btn-label: root.update-action-label;
                             primary: true;
-                            enabled: root.update-can-install && !root.busy;
+                            enabled: !root.update-busy;
                             clicked => { root.install-update(); }
+                        }
+                        if !root.update-can-install : MonoButton {
+                            btn-label: root.update-action-label;
+                            primary: true;
+                            enabled: !root.update-busy;
+                            clicked => { root.close-update(); }
                         }
                     }
                 }

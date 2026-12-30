@@ -191,7 +191,8 @@ if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse 
     })
 }
 
-fn set_status(weak: &slint::Weak<SetupWindow>, text: String, progress: f32) {
+fn set_status(weak: Option<&slint::Weak<SetupWindow>>, text: String, progress: f32) {
+    let Some(weak) = weak else { return };
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = weak.upgrade() {
@@ -201,7 +202,12 @@ fn set_status(weak: &slint::Weak<SetupWindow>, text: String, progress: f32) {
     });
 }
 
-fn do_install(dir: &Path, en: bool, desktop: bool, weak: &slint::Weak<SetupWindow>) -> Result<(), String> {
+fn do_install(
+    dir: &Path,
+    en: bool,
+    desktop: bool,
+    weak: Option<&slint::Weak<SetupWindow>>,
+) -> Result<(), String> {
     set_status(
         weak,
         msg(en, "正在创建安装目录…", "Creating installation folder…"),
@@ -300,7 +306,7 @@ fn do_install(dir: &Path, en: bool, desktop: bool, weak: &slint::Weak<SetupWindo
     Ok(())
 }
 
-fn do_uninstall(dir: &Path, en: bool, weak: &slint::Weak<SetupWindow>) -> Result<(), String> {
+fn do_uninstall(dir: &Path, en: bool, weak: Option<&slint::Weak<SetupWindow>>) -> Result<(), String> {
     set_status(weak, msg(en, "正在移除快捷方式…", "Removing shortcuts…"), 0.25);
     remove_shortcuts(en)?;
     set_status(weak, msg(en, "正在清理安装信息…", "Removing installation records…"), 0.5);
@@ -387,6 +393,85 @@ fn browse_folder(en: bool) -> Option<PathBuf> {
     }
 }
 
+fn wait_for_program_unlock(path: &Path) {
+    for _ in 0..150 {
+        if !path.exists() {
+            return;
+        }
+        match fs::OpenOptions::new().write(true).open(path) {
+            Ok(file) => {
+                drop(file);
+                return;
+            }
+            Err(_) => thread::sleep(std::time::Duration::from_millis(200)),
+        }
+    }
+}
+
+fn desktop_shortcut_exists() -> bool {
+    let script = "$p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Folder Migration Assistant.lnk'; if (Test-Path -LiteralPath $p) { '1' } else { '0' }";
+    run_powershell(script)
+        .ok()
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
+fn show_error_dialog(text: &str) {
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show({}, {}) | Out-Null",
+        ps_quote(text),
+        ps_quote("Folder Migration Assistant")
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ]);
+    hidden(&mut cmd);
+    let _ = cmd.status();
+}
+
+fn is_temp_path(path: &Path) -> bool {
+    let Ok(temp) = env::temp_dir().canonicalize() else {
+        return false;
+    };
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    path.starts_with(temp)
+}
+
+fn run_silent_update(dir: &Path, en: bool) {
+    let exe_path = dir.join("Folder Migration Assistant.exe");
+    wait_for_program_unlock(&exe_path);
+    let desktop = desktop_shortcut_exists();
+    match do_install(dir, en, desktop, None) {
+        Ok(()) => {
+            let _ = Command::new(&exe_path).current_dir(dir).spawn();
+            if env::current_exe().ok().map(|p| is_temp_path(&p)).unwrap_or(false) {
+                schedule_self_delete();
+            }
+        }
+        Err(err) => {
+            let message = format!(
+                "{}\n\n{}",
+                msg(en, "自动更新失败。", "Automatic update failed."),
+                err
+            );
+            let _ = fs::write(
+                env::temp_dir().join("FolderMigrationAssistant-update-error.txt"),
+                &message,
+            );
+            show_error_dialog(&message);
+        }
+    }
+}
+
 fn main() {
     // Explorer starts executables with their own folder as the working directory.
     // That would keep the installation folder locked even after its files are gone,
@@ -394,12 +479,21 @@ fn main() {
     let _ = std::env::set_current_dir(std::env::temp_dir());
     let args: Vec<String> = env::args().collect();
     let mut uninstall = false;
+    let mut silent_update = false;
+    let mut update_dir: Option<PathBuf> = None;
     let mut from_temp: Option<PathBuf> = None;
     let mut lang_en: Option<bool> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--uninstall" => uninstall = true,
+            "--silent-update" => silent_update = true,
+            "--update-dir" => {
+                if i + 1 < args.len() {
+                    update_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                }
+            }
             "--from-temp" => {
                 if i + 1 < args.len() {
                     from_temp = Some(PathBuf::from(&args[i + 1]));
@@ -465,6 +559,22 @@ fn main() {
             .arg("--lang")
             .arg(if en { "en" } else { "zh" });
         let _ = cmd.spawn();
+        return;
+    }
+
+    if silent_update {
+        let dir = update_dir.unwrap_or_else(|| {
+            env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .unwrap_or_else(default_install_dir)
+        });
+        let en = lang_en.unwrap_or_else(|| {
+            reg_query(APP_KEY, "InstallLanguage")
+                .map(|v| v.eq_ignore_ascii_case("en"))
+                .unwrap_or(false)
+        });
+        run_silent_update(&dir, en);
         return;
     }
 
@@ -540,7 +650,7 @@ fn main() {
             ui.set_page(1);
             let weak2 = weak.clone();
             thread::spawn(move || {
-                let result = do_install(&dir, en, desktop, &weak2);
+                let result = do_install(&dir, en, desktop, Some(&weak2));
                 let path_text = dir.to_string_lossy().to_string();
                 let weak_ui = weak2.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -583,7 +693,7 @@ fn main() {
             ui.set_page(4);
             let weak2 = weak.clone();
             thread::spawn(move || {
-                let result = do_uninstall(&dir, en, &weak2);
+                let result = do_uninstall(&dir, en, Some(&weak2));
                 let weak_ui = weak2.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak_ui.upgrade() {
