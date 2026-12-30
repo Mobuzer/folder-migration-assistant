@@ -27,6 +27,7 @@ A native **Rust + Slint** Windows desktop app that safely moves folders to a new
 - **目标位置保护**：系统目录和已安装软件目录拦截，OneDrive 同步提示，目标盘剩余空间估算。
 - **双语安装程序**：启动时可选「中文 / English」，安装中文版或纯英文版；按当前用户安装，创建桌面与开始菜单快捷方式并注册卸载信息，卸载后清理程序目录、快捷方式与注册表，保留用户迁移数据。
 - **纯英文界面**：English 版主界面、提示、错误信息、日志与扫描脚本均为英文；磁盘上的中文文件夹名保持原样。
+- **单实例窗口**：重复双击程序不会打开多个窗口，只会把已有窗口恢复到前台。
 - **内置更新渠道**：底栏最右侧的淡色下划线版本号可点击打开更新面板；自动检查 GitHub Releases，发现新版本后点击「立即更新」自动下载、校验 SHA-256、静默安装并重新启动。
 
 ### 下载
@@ -100,6 +101,7 @@ cargo build --release --offline --manifest-path installer/Cargo.toml
 - **Destination protection**: blocks system folders and installed app folders, warns about OneDrive sync, and estimates remaining destination space.
 - **Bilingual installer**: choose 中文 / English at startup to install the Chinese or pure English edition; installs per-user, creates Desktop and Start Menu shortcuts, registers uninstall information, and removes program files/shortcuts/registry entries on uninstall while keeping user migration data.
 - **Pure English UI**: the English edition uses English for the main window, prompts, errors, logs, and scanning scripts; Chinese folder names on disk remain unchanged.
+- **Single instance**: launching the app again does not open another window; it restores and focuses the existing window.
 - **Built-in updater**: the pale underlined version link at the far right of the footer opens the update panel; it checks GitHub Releases and, when a new version is available, "Update Now" downloads, verifies SHA-256, installs silently, and restarts automatically.
 
 ### Download
