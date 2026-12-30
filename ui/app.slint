@@ -1,0 +1,2543 @@
+import { ListView } from "std-widgets.slint";
+
+export struct FolderRow {
+    path: string,
+    name: string,
+    size-text: string,
+    status-text: string,
+    badge: string,
+    badge-kind: int, // 0 normal, 1 warning, 2 danger
+    occupied: bool,
+    checked: bool,
+}
+
+export struct BatchItem {
+    path: string,
+    name: string,
+    size-text: string,
+}
+
+export struct Occupant {
+    name: string,
+    pid: string,
+    exe: string,
+    detail: string,
+}
+
+export struct Reference {
+    kind: string,
+    source: string,
+    snippet: string,
+    auto: bool,
+}
+
+export struct SoftwareUse {
+    icon: image,
+    has-icon: bool,
+    initial: string,
+    name: string,
+    meta: string,
+    dir: string,
+    relation: string,
+    tag: string,
+    installed: bool,
+}
+
+export struct SoftwareRow {
+    icon: image,
+    has-icon: bool,
+    initial: string,
+    name: string,
+    meta: string,
+    dir: string,
+    source: string,
+    installed: bool,
+}
+
+export struct DriveChip {
+    label: string,
+    free-text: string,
+    used-ratio: float,
+}
+
+export struct TargetDrive {
+    label: string,
+    kind-text: string,
+    free-text: string,
+    after-text: string,
+    selected: bool,
+}
+
+export struct HistoryRow {
+    time: string,
+    old-path: string,
+    new-path: string,
+    current-path: string,
+    current-exists: bool,
+    meta: string,
+    undone: bool,
+    log-dir: string,
+    can-repair: bool,
+}
+
+export struct Detail {
+    path: string,
+    name: string,
+    size-text: string,
+    risk-title: string,
+    risk-note: string,
+    risk-kind: int,
+    occupants: [Occupant],
+    references: [Reference],
+    software: [SoftwareUse],
+    software-total: int,
+    can-migrate: bool,
+}
+
+export struct PlanLine {
+    text: string,
+    kind: int, // 0 normal, 1 warning, 2 danger, 3 ok
+}
+
+component MonoButton inherits Rectangle {
+    in property <string> btn-label;
+    in property <bool> primary: false;
+    in property <bool> small: false;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    callback clicked();
+    height: root.small ? 28px : 34px;
+    width: max(root.small ? 58px : 82px, caption_text.preferred-width + (root.small ? 22px : 34px));
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: !root.enabled ? #d8d8d8 : (root.primary || root.active ? #111 : #222);
+    background: !root.enabled ? #ececec : (root.primary || root.active ? #111 : #ffffff);
+
+    caption_text := Text {
+        text: root.btn-label;
+        font-size: root.small ? 12px : 14px;
+        font-weight: 500;
+        color: !root.enabled ? #999999 : (root.primary || root.active ? #ffffff : #111111);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Compact drive button with a thin monochrome capacity bar. Same 34px height
+// as the toolbar MonoButton so the toolbar stays aligned.
+component DriveButton inherits Rectangle {
+    in property <string> chip-label;
+    in property <string> free-text;
+    in property <float> used-ratio: 0.0;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 34px;
+    width: 108px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: !root.enabled ? #d8d8d8 : (touch.has-hover ? #111111 : #222222);
+    background: !root.enabled ? #ececec : (touch.has-hover ? #f7f7f7 : #ffffff);
+    clip: true;
+
+    Text {
+        x: 8px;
+        y: 3px;
+        height: 15px;
+        text: root.chip-label;
+        font-size: 11px;
+        font-weight: 600;
+        color: !root.enabled ? #999999 : #111111;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 8px;
+        y: 3px;
+        width: parent.width - 16px;
+        height: 15px;
+        text: root.free-text;
+        font-size: 10px;
+        color: !root.enabled ? #999999 : #555555;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 8px;
+        y: 24px;
+        width: parent.width - 16px;
+        height: 4px;
+        border-radius: 2px;
+        background: !root.enabled ? #dddddd : #e6e6e6;
+        Rectangle {
+            width: parent.width * min(1.0, max(0.0, root.used-ratio));
+            height: parent.height;
+            border-radius: 2px;
+            background: !root.enabled ? #b5b5b5 : #444444;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Quick-pick card for a target drive: shows drive letter, kind, free space and
+// estimated free space after migration. Used inside the target card.
+component TargetDriveCard inherits Rectangle {
+    in property <string> chip-label;
+    in property <string> kind-text;
+    in property <string> free-text;
+    in property <string> after-text;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 50px;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: !root.enabled ? #d8d8d8 : (root.selected ? #111111 : (touch.has-hover ? #777777 : #cfcfcf));
+    background: !root.enabled ? #ececec : (root.selected ? #f0f0f0 : #ffffff);
+    clip: true;
+
+    VerticalLayout {
+        x: 10px;
+        y: 5px;
+        width: parent.width - 20px;
+        height: parent.height - 10px;
+        spacing: 1px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.chip-label;
+                font-size: 12px;
+                font-weight: 600;
+                color: !root.enabled ? #999999 : #111111;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.kind-text;
+                font-size: 11px;
+                color: !root.enabled ? #999999 : #777777;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.free-text;
+                font-size: 11px;
+                color: !root.enabled ? #999999 : #333333;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.after-text;
+            font-size: 11px;
+            color: !root.enabled ? #999999 : (root.selected ? #333333 : #666666);
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Target drive quick-pick grid: 1-3 drives stay in one row, 4 drives wrap 2x2,
+// 5+ drives use 3 columns so cards stay wide enough to show full space text.
+component TargetDrivePicker inherits VerticalLayout {
+    in property <[TargetDrive]> drives;
+    in property <bool> enabled: true;
+    callback picked(string);
+
+    spacing: 6px;
+    property <int> cols: root.drives.length <= 3 ? root.drives.length : (root.drives.length == 4 ? 2 : 3);
+    Text {
+        text: "目标盘快选 · 点击填入盘符，可在路径后补充子文件夹";
+        font-size: 11px;
+        color: #777777;
+    }
+    GridLayout {
+        spacing: 8px;
+        for d[i] in root.drives : TargetDriveCard {
+            row: Math.floor(i / root.cols);
+            col: Math.mod(i, root.cols);
+            chip-label: d.label;
+            kind-text: d.kind-text;
+            free-text: d.free-text;
+            after-text: d.after-text;
+            selected: d.selected;
+            enabled: root.enabled;
+            clicked => { root.picked(d.label); }
+        }
+    }
+}
+
+// Shared section heading with optional count, used by detail sections.
+component SectionTitle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> count: "";
+    spacing: 8px;
+    height: 20px;
+    Text {
+        text: root.title;
+        font-size: 14px;
+        font-weight: 600;
+        color: #111111;
+        vertical-alignment: center;
+    }
+    if root.count != "" : Text {
+        text: root.count;
+        font-size: 13px;
+        color: #777777;
+        vertical-alignment: center;
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+// Shared soft empty/status strip used inside detail and batch panels.
+component HintPanel inherits Rectangle {
+    in property <string> text;
+    height: 42px;
+    background: #fafafa;
+    border-width: 1px;
+    border-color: #e4e4e4;
+    border-radius: 4px;
+    Text {
+        text: root.text;
+        font-size: 12px;
+        color: #666666;
+        x: 12px;
+        width: parent.width - 24px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <int> kind: 0;
+    height: 22px;
+    background: root.kind == 2 ? #111111 : (root.kind == 1 ? #f0f0f0 : #f2f2f2);
+    border-width: 1px;
+    border-color: root.kind == 2 ? #111111 : #d8d8d8;
+    border-radius: 3px;
+    tag_text := Text {
+        text: root.text;
+        font-size: 11px;
+        color: root.kind == 2 ? #ffffff : #333333;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+    }
+    width: tag_text.preferred-width + 16px;
+}
+
+// Shared 34px search field used by the folder list, software dialog and history
+// dialog so all search rows keep the same height, border and clear button.
+component SearchBox inherits Rectangle {
+    in-out property <string> query;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    callback changed(string);
+    callback cleared();
+
+    height: 34px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: #c9c9c9;
+    border-radius: 4px;
+    clip: true;
+
+    public function focus-input() {
+        search_input.focus();
+    }
+
+    Text {
+        x: 10px;
+        y: 0px;
+        width: parent.width - (root.query != "" ? 86px : 20px);
+        height: parent.height;
+        text: root.placeholder;
+        font-size: 12px;
+        color: #999999;
+        vertical-alignment: center;
+        overflow: elide;
+        visible: search_input.text == "";
+    }
+
+    search_input := TextInput {
+        x: 10px;
+        y: 0px;
+        width: parent.width - (root.query != "" ? 86px : 20px);
+        height: parent.height;
+        text <=> root.query;
+        font-size: 12px;
+        color: #111111;
+        vertical-alignment: center;
+        enabled: root.enabled;
+        edited => { root.changed(search_input.text); }
+    }
+
+    if root.query != "" : MonoButton {
+        x: parent.width - 64px;
+        y: 2px;
+        btn-label: "清空";
+        small: true;
+        enabled: root.enabled;
+        clicked => { root.cleared(); }
+    }
+}
+
+// Shared target path row for both single-folder and batch views.
+component TargetPickerRow inherits HorizontalLayout {
+    in-out property <string> path;
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    callback input-changed(string);
+    callback clear-requested();
+    callback choose-requested();
+    callback submitted();
+
+    height: 34px;
+    spacing: 8px;
+
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 34px;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: !root.enabled ? #dddddd : #c9c9c9;
+        border-radius: 4px;
+        clip: true;
+        Text {
+            x: 10px;
+            y: 0px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text: root.placeholder;
+            font-size: 13px;
+            color: #999999;
+            vertical-alignment: center;
+            overflow: elide;
+            visible: root.path == "" && root.placeholder != "";
+        }
+        TextInput {
+            x: 10px;
+            y: 0px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text <=> root.path;
+            font-size: 13px;
+            color: root.enabled ? #111111 : #999999;
+            vertical-alignment: center;
+            enabled: root.enabled;
+            edited => { root.input-changed(root.path); }
+            accepted => { root.submitted(); }
+        }
+    }
+    if root.path != "" : MonoButton {
+        btn-label: "清空";
+        enabled: root.enabled;
+        clicked => { root.clear-requested(); }
+    }
+    MonoButton {
+        btn-label: "选择…";
+        enabled: root.enabled;
+        clicked => { root.choose-requested(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Folder Migration Assistant";
+    icon: @image-url("../assets/icon.png");
+    min-width: 1100px;
+    min-height: 700px;
+    background: #f3f3f3;
+    forward-focus: key_scope;
+    init => { key_scope.focus(); }
+    changed software-open => { key_scope.focus(); }
+    changed history-open => { key_scope.focus(); }
+    changed history-clear-open => { key_scope.focus(); }
+    changed confirm-open => { key_scope.focus(); }
+    changed undo-open => { key_scope.focus(); }
+    changed result-open => { key_scope.focus(); }
+
+    in-out property <[FolderRow]> folders: [];
+    in-out property <int> folders-total: 0;
+    in-out property <string> folder-query: "";
+    in-out property <int> sort-mode: 0;
+    in-out property <bool> only-migratable: false;
+    in-out property <int> selected-index: -1;
+    in-out property <Detail> detail;
+    in-out property <bool> has-selection: false;
+    in-out property <bool> batch-mode: false;
+    in-out property <[string]> batch-selected: [];
+    in-out property <[BatchItem]> batch-items: [];
+    in-out property <string> batch-summary: "";
+    in-out property <bool> busy: false;
+    in-out property <string> busy-text: "正在扫描…";
+    in-out property <int> busy-progress: -1;
+    in-out property <string> status-text: "就绪";
+    in-out property <[DriveChip]> drives: [];
+    in-out property <[TargetDrive]> target-drives: [];
+    in-out property <string> target-parent: "";
+    in-out property <string> target-final: "";
+    in-out property <string> target-space: "";
+    in-out property <bool> target-ready: false;
+    in-out property <string> target-error: "";
+    in-out property <[PlanLine]> plan-lines: [];
+    in-out property <string> confirm-title: "迁移预演";
+    in-out property <[string]> confirm-summary: [];
+    in-out property <string> confirm-note: "";
+    in-out property <string> confirm-action-label: "确认迁移";
+    in-out property <bool> confirm-open: false;
+    in-out property <bool> confirm-enabled: true;
+    in-out property <bool> result-open: false;
+    in-out property <string> result-title: "";
+    in-out property <string> result-message: "";
+    in-out property <bool> result-ok: false;
+    in-out property <bool> can-undo: false;
+    in-out property <[SoftwareRow]> software: [];
+    in-out property <int> software-total: 0;
+    in-out property <string> software-query: "";
+    in-out property <bool> software-open: false;
+    in-out property <bool> undo-open: false;
+    in-out property <string> undo-text: "";
+    in-out property <[HistoryRow]> history: [];
+    in-out property <int> history-total: 0;
+    in-out property <string> history-query: "";
+    in-out property <bool> history-open: false;
+    in-out property <bool> history-clear-open: false;
+    in-out property <int> history-clear-count: 0;
+    in-out property <string> result-log-dir: "";
+    in-out property <string> result-open-path: "";
+    in-out property <int> result-text-height: 40;
+    in-out property <string> left-hint: "点击“打开文件夹”，或点上面的磁盘按钮扫描被占用的文件夹";
+    property <string> folder-empty-text: root.folders-total <= 0 ? root.left-hint : (root.only-migratable ? (root.folder-query == "" ? "当前列表没有可直接迁移的文件夹，可取消“仅可迁移”查看全部。" : "没有同时符合搜索和“仅可迁移”的文件夹，试试清空搜索或取消筛选。") : "没有匹配的文件夹，换个关键词或清空搜索再试一次。");
+
+    property <string> drag-path: "";
+    property <string> drag-name: "";
+    property <bool> drag-active: false;
+    property <length> drag-start-x: 0px;
+    property <length> drag-start-y: 0px;
+    property <length> drag-x: 0px;
+    property <length> drag-y: 0px;
+    // Keep in sync with the main split layout: left padding 14 + list 430 + gap 12 = 456.
+    property <bool> drag-over-right: root.drag-active
+        && root.drag-x >= 456px && root.drag-x <= root.width - 14px
+        && root.drag-y >= 70px && root.drag-y <= root.height - 44px;
+
+    callback open-folder();
+    callback scan-drive(string);
+    callback refresh-drives();
+    callback select-folder(string);
+    callback folder-query-changed(string);
+    callback clear-folder-query();
+    callback sort-mode-changed(int);
+    callback only-migratable-changed(bool);
+    callback toggle-batch-mode();
+    callback toggle-batch-folder(string);
+    callback remove-batch-folder(string);
+    callback clear-batch();
+    callback prepare-batch-migration(string);
+    callback rescan-folder();
+    callback choose-target-folder();
+    callback pick-target-drive(string);
+    callback clear-target();
+    callback target-input-changed(string);
+    callback prepare-migration(string, string);
+    callback confirm-migration();
+    callback cancel-confirm();
+    callback undo-last();
+    callback confirm-undo();
+    callback cancel-undo();
+    callback close-result();
+    callback drop-on-right(string);
+    callback open-software();
+    callback refresh-software();
+    callback software-query-changed(string);
+    callback clear-software-query();
+    callback locate-software(string);
+    callback close-software();
+    callback open-history();
+    callback close-history();
+    callback history-query-changed(string);
+    callback clear-history-query();
+    callback export-history();
+    callback ask-clear-history();
+    callback cancel-clear-history();
+    callback confirm-clear-history();
+    callback reveal-log(string);
+    callback open-path(string);
+    callback open-report(string);
+    callback remove-history(string);
+    callback repair-history-references(string);
+
+    key_scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (!root.busy && event.modifiers.control
+                && (event.text == "f" || event.text == "F")
+                && !root.result-open && !root.confirm-open && !root.undo-open
+                && !root.history-open && !root.software-open) {
+                folder_search.focus-input();
+                return accept;
+            }
+            if (event.text == Key.Escape && !root.busy) {
+                if (root.result-open) {
+                    root.close-result();
+                    return accept;
+                }
+                if (root.confirm-open) {
+                    root.cancel-confirm();
+                    return accept;
+                }
+                if (root.undo-open) {
+                    root.cancel-undo();
+                    return accept;
+                }
+                if (root.history-clear-open) {
+                    root.cancel-clear-history();
+                    return accept;
+                }
+                if (root.history-open) {
+                    root.close-history();
+                    return accept;
+                }
+                if (root.software-open) {
+                    root.close-software();
+                    return accept;
+                }
+                if (root.folder-query != "") {
+                    root.clear-folder-query();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #f3f3f3;
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Toolbar
+            Rectangle {
+                height: 58px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #dedede;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 6px;
+
+                    MonoButton {
+                        btn-label: "打开文件夹";
+                        primary: true;
+                        clicked => { root.open-folder(); }
+                    }
+
+                    MonoButton {
+                        btn-label: "本机软件";
+                        enabled: !root.busy;
+                        clicked => { root.open-software(); }
+                    }
+
+                    MonoButton {
+                        btn-label: "批量迁移";
+                        active: root.batch-mode;
+                        enabled: !root.busy;
+                        clicked => { root.toggle-batch-mode(); }
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        height: 34px;
+                        background: #e2e2e2;
+                    }
+
+                    Text {
+                        text: "扫描磁盘";
+                        font-size: 13px;
+                        color: #666666;
+                        vertical-alignment: center;
+                        width: 62px;
+                        height: 34px;
+                    }
+
+                    for d in root.drives : DriveButton {
+                        chip-label: d.label;
+                        free-text: d.free-text;
+                        used-ratio: d.used-ratio;
+                        enabled: !root.busy;
+                        clicked => { root.scan-drive(d.label); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if root.busy : Rectangle {
+                        width: busy_text.preferred-width + 12px;
+                        height: 34px;
+                        busy_text := Text {
+                            text: root.busy-text;
+                            font-size: 13px;
+                            color: #333333;
+                            vertical-alignment: center;
+                            width: parent.width;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    MonoButton {
+                        btn-label: "刷新磁盘";
+                        enabled: !root.busy;
+                        clicked => { root.refresh-drives(); }
+                    }
+                }
+            }
+
+            // Main split view
+            Rectangle {
+                vertical-stretch: 1;
+                background: #f3f3f3;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+
+                    // Left list panel
+                    Rectangle {
+                        width: 430px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: #d6d6d6;
+                        border-radius: 6px;
+                        clip: true;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 46px;
+                                border-width: 1px;
+                                border-color: #e6e6e6;
+                                background: #ffffff;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "文件夹列表";
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        color: #111111;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if root.batch-mode : Text {
+                                        text: "点击勾选";
+                                        font-size: 11px;
+                                        color: #111111;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle { horizontal-stretch: 1; }
+
+                                    Text {
+                                        text: root.folders.length != root.folders-total ? "找到 " + root.folders.length + " / 共 " + root.folders-total + " 项" : "共 " + root.folders.length + " 项";
+                                        font-size: 12px;
+                                        color: #777777;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Sort bar: same small MonoButton style as the rest of the UI
+                            Rectangle {
+                                width: 100%;
+                                height: 38px;
+                                border-width: 1px;
+                                border-color: #e6e6e6;
+                                background: #fafafa;
+
+                                HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: 100%;
+                                    height: 100%;
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "排序";
+                                        font-size: 11px;
+                                        color: #777777;
+                                        vertical-alignment: center;
+                                        width: 28px;
+                                    }
+                                    MonoButton {
+                                        btn-label: "名称";
+                                        small: true;
+                                        active: root.sort-mode == 0;
+                                        enabled: !root.busy;
+                                        clicked => { root.sort-mode-changed(0); }
+                                    }
+                                    MonoButton {
+                                        btn-label: "大小";
+                                        small: true;
+                                        active: root.sort-mode == 1;
+                                        enabled: !root.busy;
+                                        clicked => { root.sort-mode-changed(1); }
+                                    }
+                                    MonoButton {
+                                        btn-label: "风险";
+                                        small: true;
+                                        active: root.sort-mode == 2;
+                                        enabled: !root.busy;
+                                        clicked => { root.sort-mode-changed(2); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    MonoButton {
+                                        btn-label: "仅可迁移";
+                                        small: true;
+                                        active: root.only-migratable;
+                                        enabled: !root.busy;
+                                        clicked => { root.only-migratable-changed(!root.only-migratable); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 44px;
+                                border-width: 1px;
+                                border-color: #e6e6e6;
+                                background: #ffffff;
+
+                                folder_search := SearchBox {
+                                    x: 10px;
+                                    y: 5px;
+                                    width: parent.width - 20px;
+                                    query <=> root.folder-query;
+                                    placeholder: "搜索文件夹名称或路径";
+                                    enabled: !root.busy;
+                                    changed(q) => { root.folder-query-changed(q); }
+                                    cleared => { root.clear-folder-query(); }
+                                }
+                            }
+
+                            if root.folders.length == 0 : Rectangle {
+                                vertical-stretch: 1;
+                                background: #ffffff;
+
+                                Text {
+                                    text: root.folder-empty-text;
+                                    font-size: 13px;
+                                    color: #777777;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    width: parent.width - 60px;
+                                    x: 30px;
+                                    y: 120px;
+                                }
+                            }
+                            if root.folders.length != 0 : ListView {
+                                vertical-stretch: 1;
+
+                                    for item[idx] in root.folders : Rectangle {
+                                        height: 72px;
+                                        background: transparent;
+
+                                        card_bg := Rectangle {
+                                            x: 10px;
+                                            y: 4px;
+                                            width: parent.width - 20px;
+                                            height: parent.height - 8px;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: root.selected-index == idx ? #111111 : #dcdcdc;
+                                            background: root.selected-index == idx ? #111111 : #ffffff;
+
+                                        VerticalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
+                                            spacing: 2px;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                if root.batch-mode : VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        border-radius: 3px;
+                                                        border-width: 1px;
+                                                        border-color: #111111;
+                                                        background: item.checked ? #111111 : #ffffff;
+                                                        Text {
+                                                            text: "✓";
+                                                            font-size: 11px;
+                                                            font-weight: 700;
+                                                            color: #ffffff;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                            x: 0px;
+                                                            y: 0px;
+                                                            width: parent.width;
+                                                            height: parent.height;
+                                                            visible: item.checked;
+                                                        }
+                                                    }
+                                                }
+                                                Text {
+                                                    text: item.name;
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    color: root.selected-index == idx ? #ffffff : #111111;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                if item.badge != "" : Rectangle {
+                                                    height: 20px;
+                                                    width: badge_text.preferred-width + 12px;
+                                                    border-radius: 3px;
+                                                    background: item.badge-kind == 2 ? #ffffff : (root.selected-index == idx ? #333333 : #f0f0f0);
+                                                    badge_text := Text {
+                                                        text: item.badge;
+                                                        font-size: 10px;
+                                                        color: item.badge-kind == 2 ? #111111 : (root.selected-index == idx ? #ffffff : #444444);
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: item.path;
+                                                font-size: 11px;
+                                                color: root.selected-index == idx ? #bbbbbb : #777777;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text {
+                                                    text: item.size-text;
+                                                    font-size: 11px;
+                                                    color: root.selected-index == idx ? #cccccc : #555555;
+                                                }
+                                                if item.status-text != "" : Text {
+                                                    text: item.status-text;
+                                                    font-size: 11px;
+                                                    color: item.occupied ? (root.selected-index == idx ? #ffffff : #111111) : (root.selected-index == idx ? #bbbbbb : #777777);
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                            }
+                                        }
+                                        }
+
+                                        TouchArea {
+                                            x: 10px;
+                                            y: 4px;
+                                            width: parent.width - 20px;
+                                            height: parent.height - 8px;
+                                            mouse-cursor: pointer;
+                                            pointer-event(pe) => {
+                                                if (pe.kind == PointerEventKind.down) {
+                                                    if (pe.button == PointerEventButton.left) {
+                                                        root.drag-path = item.path;
+                                                        root.drag-name = item.name;
+                                                        root.drag-active = false;
+                                                        root.drag-start-x = self.absolute-position.x + self.mouse-x;
+                                                        root.drag-start-y = self.absolute-position.y + self.mouse-y;
+                                                        root.drag-x = root.drag-start-x;
+                                                        root.drag-y = root.drag-start-y;
+                                                    }
+                                                } else if (pe.kind == PointerEventKind.move) {
+                                                    if (root.drag-path != "" && !root.batch-mode) {
+                                                        if (!root.drag-active
+                                                            && ((self.absolute-position.x + self.mouse-x > root.drag-start-x + 6px)
+                                                                || (self.absolute-position.x + self.mouse-x < root.drag-start-x - 6px)
+                                                                || (self.absolute-position.y + self.mouse-y > root.drag-start-y + 6px)
+                                                                || (self.absolute-position.y + self.mouse-y < root.drag-start-y - 6px))) {
+                                                            root.drag-active = true;
+                                                        }
+                                                        if (root.drag-active) {
+                                                            root.drag-x = self.absolute-position.x + self.mouse-x;
+                                                            root.drag-y = self.absolute-position.y + self.mouse-y;
+                                                        }
+                                                    }
+                                                } else if (pe.kind == PointerEventKind.up) {
+                                                    if (pe.button == PointerEventButton.left && root.drag-path != "") {
+                                                        if (root.drag-active) {
+                                                            if (root.drag-over-right) {
+                                                                root.drop-on-right(root.drag-path);
+                                                            }
+                                                        } else if (root.batch-mode) {
+                                                            root.toggle-batch-folder(root.drag-path);
+                                                        } else {
+                                                            root.select-folder(root.drag-path);
+                                                        }
+                                                        root.drag-path = "";
+                                                        root.drag-active = false;
+                                                    }
+                                                } else if (pe.kind == PointerEventKind.cancel) {
+                                                    root.drag-path = "";
+                                                    root.drag-active = false;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    // Right detail / target panel
+                    right_panel := Rectangle {
+                        horizontal-stretch: 1;
+                        background: root.drag-over-right ? #f7f7f7 : #ffffff;
+                        border-width: root.drag-over-right ? 2px : 1px;
+                        border-color: root.drag-over-right ? #111111 : #d6d6d6;
+                        border-radius: 6px;
+                        clip: true;
+
+                        if root.batch-mode : Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: #ffffff;
+
+                            VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 14px;
+                                padding-bottom: 14px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "批量迁移";
+                                        font-size: 18px;
+                                        font-weight: 600;
+                                        color: #111111;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: root.batch-summary;
+                                        font-size: 12px;
+                                        color: #555555;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: "在左侧勾选要一起迁移的文件夹；确认预演清单前不会移动任何文件。";
+                                    font-size: 12px;
+                                    color: #777777;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+
+                                Rectangle {
+                                    height: batch_target.preferred-height + 24px;
+                                    background: #f7f7f7;
+                                    border-width: 1px;
+                                    border-color: #dddddd;
+                                    border-radius: 5px;
+                                    batch_target := VerticalLayout {
+                                        x: 12px;
+                                        y: 12px;
+                                        width: parent.width - 24px;
+                                        height: parent.height - 24px;
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "目标父文件夹";
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: #111111;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text {
+                                                text: "所有勾选的文件夹都会放进这里";
+                                                font-size: 11px;
+                                                color: #888888;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        TargetPickerRow {
+                                            width: 100%;
+                                            path <=> root.target-parent;
+                                            placeholder: "选择或输入目标父文件夹";
+                                            enabled: !root.busy;
+                                            input-changed(p) => { root.target-input-changed(p); }
+                                            clear-requested => { root.clear-target(); }
+                                            choose-requested => { root.choose-target-folder(); }
+                                            submitted => {
+                                                if root.batch-selected.length > 0 && !root.busy && root.target-ready {
+                                                    root.prepare-batch-migration(root.target-parent);
+                                                }
+                                            }
+                                        }
+                                        if root.target-drives.length > 0 : TargetDrivePicker {
+                                            drives: root.target-drives;
+                                            enabled: !root.busy;
+                                            picked(label) => { root.pick-target-drive(label); }
+                                        }
+                                        if root.target-error != "" : Text {
+                                            text: root.target-error;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            color: #111111;
+                                            wrap: word-wrap;
+                                            width: 100%;
+                                        }
+                                        if root.target-space != "" : Text {
+                                            text: root.target-space;
+                                            font-size: 12px;
+                                            color: #555555;
+                                            wrap: word-wrap;
+                                            width: 100%;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            MonoButton {
+                                                btn-label: "批量预演";
+                                                primary: true;
+                                                enabled: root.batch-selected.length > 0 && !root.busy && root.target-ready;
+                                                clicked => { root.prepare-batch-migration(root.target-parent); }
+                                            }
+                                            MonoButton {
+                                                btn-label: "清空已选";
+                                                enabled: root.batch-selected.length > 0 && !root.busy;
+                                                clicked => { root.clear-batch(); }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                    }
+                                }
+
+                                SectionTitle {
+                                    title: "待迁移清单";
+                                }
+
+                                if root.batch-selected.length == 0 : HintPanel {
+                                    text: "还没有勾选文件夹，在左侧列表点击即可添加";
+                                }
+                                if root.batch-selected.length == 0 : Rectangle {
+                                    vertical-stretch: 1;
+                                    background: transparent;
+                                }
+                                if root.batch-selected.length != 0 : Rectangle {
+                                    vertical-stretch: 1;
+                                    background: transparent;
+                                    Flickable {
+                                        width: 100%;
+                                        height: 100%;
+                                        content-width: self.width;
+                                        content-height: batch_list.preferred-height;
+                                        interactive: true;
+                                        batch_list := VerticalLayout {
+                                            width: parent.width;
+                                            spacing: 6px;
+                                            for item in root.batch-items : Rectangle {
+                                                height: 54px;
+                                                background: #ffffff;
+                                                border-width: 1px;
+                                                border-color: #cccccc;
+                                                border-radius: 4px;
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 8px;
+                                                    padding-top: 5px;
+                                                    padding-bottom: 5px;
+                                                    spacing: 8px;
+                                                    VerticalLayout {
+                                                        horizontal-stretch: 1;
+                                                        alignment: center;
+                                                        spacing: 2px;
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            Text {
+                                                                text: item.name;
+                                                                font-size: 12px;
+                                                                font-weight: 600;
+                                                                color: #111111;
+                                                                overflow: elide;
+                                                                horizontal-stretch: 1;
+                                                            }
+                                                            Text {
+                                                                text: item.size-text;
+                                                                font-size: 11px;
+                                                                color: #333333;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                        Text {
+                                                            text: item.path;
+                                                            font-size: 10px;
+                                                            color: #666666;
+                                                            overflow: elide;
+                                                            width: 100%;
+                                                        }
+                                                    }
+                                                    MonoButton {
+                                                        small: true;
+                                                        btn-label: "移除";
+                                                        enabled: !root.busy;
+                                                        clicked => { root.remove-batch-folder(item.path); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !root.batch-mode && !root.has-selection : VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            Text {
+                                text: root.drag-active ? (root.drag-over-right ? "松开鼠标，开始预演迁移" : "把文件夹拖到右侧区域") : "选择一个文件夹查看详情";
+                                font-size: 17px;
+                                font-weight: 600;
+                                color: root.drag-over-right ? #111111 : #333333;
+                                horizontal-alignment: center;
+                                width: parent.width - 48px;
+                            }
+                            Text {
+                                text: root.drag-active
+                                    ? "只会先检查占用和路径引用并列出预演清单，\n确认之前不会移动任何文件"
+                                    : "选中左侧文件夹后，这里会显示占用它的程序、引用它的配置\n也可以把左侧文件夹拖到右侧，选择迁移目标后先预演";
+                                font-size: 13px;
+                                color: #777777;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                width: parent.width - 64px;
+                                line-height-factor: 1.5;
+                            }
+                        }
+                        if !root.batch-mode && root.has-selection : VerticalLayout {
+                            spacing: 0px;
+
+                                // Detail header
+                                Rectangle {
+                                    height: 70px;
+                                    border-width: 1px;
+                                    border-color: #e6e6e6;
+                                    background: #ffffff;
+
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 14px;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 4px;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: root.detail.name;
+                                                font-size: 18px;
+                                                font-weight: 600;
+                                                color: #111111;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: root.detail.path;
+                                                font-size: 12px;
+                                                color: #666666;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 4px;
+                                            Tag {
+                                                text: root.detail.risk-title;
+                                                kind: root.detail.risk-kind;
+                                            }
+                                            Text {
+                                                text: root.detail.size-text;
+                                                font-size: 12px;
+                                                color: #555555;
+                                                horizontal-alignment: right;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Flickable {
+                                    vertical-stretch: 1;
+                                    content-width: self.width;
+                                    content-height: content_layout.preferred-height;
+                                    interactive: true;
+
+                                    content_layout := VerticalLayout {
+                                        width: parent.width;
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 14px;
+                                        padding-bottom: 20px;
+                                        spacing: 10px;
+
+                                        // Target card
+                                        Rectangle {
+                                            height: target_layout.preferred-height + 24px;
+                                            background: #f7f7f7;
+                                            border-width: 1px;
+                                            border-color: #dddddd;
+                                            border-radius: 5px;
+
+                                            target_layout := VerticalLayout {
+                                                x: 12px;
+                                                y: 12px;
+                                                width: parent.width - 24px;
+                                                height: parent.height - 24px;
+                                                spacing: 8px;
+
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Text {
+                                                        text: "迁移目标位置";
+                                                        font-size: 14px;
+                                                        font-weight: 600;
+                                                        color: #111111;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    Text {
+                                                        text: "把左侧文件夹拖到这里也可以";
+                                                        font-size: 11px;
+                                                        color: #888888;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                TargetPickerRow {
+                                                    width: 100%;
+                                                    path <=> root.target-parent;
+                                                    placeholder: "选择或输入目标文件夹";
+                                                    enabled: !root.busy;
+                                                    input-changed(p) => { root.target-input-changed(p); }
+                                                    clear-requested => { root.clear-target(); }
+                                                    choose-requested => { root.choose-target-folder(); }
+                                                    submitted => {
+                                                        if root.detail.can-migrate && !root.busy && root.target-ready {
+                                                            root.prepare-migration(root.detail.path, root.target-parent);
+                                                        }
+                                                    }
+                                                }
+
+                                                if root.target-drives.length > 0 : TargetDrivePicker {
+                                                    drives: root.target-drives;
+                                                    enabled: !root.busy;
+                                                    picked(label) => { root.pick-target-drive(label); }
+                                                }
+
+                                                Text {
+                                                    text: root.target-final != "" ? "最终位置：" + root.target-final : "最终位置：请选择目标文件夹";
+                                                    font-size: 12px;
+                                                    color: #444444;
+                                                    wrap: word-wrap;
+                                                    width: 100%;
+                                                }
+                                                if root.target-error != "" : Text {
+                                                    text: root.target-error;
+                                                    font-size: 12px;
+                                                    font-weight: 500;
+                                                    color: #111111;
+                                                    wrap: word-wrap;
+                                                    width: 100%;
+                                                }
+                                                if root.target-space != "" : Text {
+                                                    text: root.target-space;
+                                                    font-size: 12px;
+                                                    color: #555555;
+                                                    wrap: word-wrap;
+                                                    width: 100%;
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    MonoButton {
+                                                        btn-label: "开始迁移（预演）";
+                                                        primary: true;
+                                                        enabled: root.detail.can-migrate && !root.busy && root.target-ready;
+                                                        clicked => { root.prepare-migration(root.detail.path, root.target-parent); }
+                                                    }
+                                                    MonoButton {
+                                                        btn-label: "重新扫描";
+                                                        enabled: !root.busy;
+                                                        clicked => { root.rescan-folder(); }
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                            }
+                                        }
+
+                                        // Risk note
+                                        Text {
+                                            text: root.detail.risk-note;
+                                            font-size: 12px;
+                                            color: root.detail.risk-kind >= 2 ? #111111 : #555555;
+                                            wrap: word-wrap;
+                                            width: 100%;
+                                        }
+
+                                        // Software that uses this folder
+                                        if root.detail.software.length != 0 : VerticalLayout {
+                                            spacing: 6px;
+                                            SectionTitle {
+                                                title: "使用它的软件";
+                                                count: "(" + root.detail.software-total + ")";
+                                            }
+                                            for sw in root.detail.software : Rectangle {
+                                                height: sw_layout.preferred-height + 18px;
+                                                background: sw.installed ? #f7f7f7 : #ffffff;
+                                                border-width: 1px;
+                                                border-color: sw.installed ? #bbbbbb : #cccccc;
+                                                border-radius: 4px;
+                                                sw_layout := HorizontalLayout {
+                                                    x: 12px;
+                                                    y: 9px;
+                                                    width: parent.width - 24px;
+                                                    height: parent.height - 18px;
+                                                    spacing: 10px;
+
+                                                    Rectangle {
+                                                        width: 36px;
+                                                        background: transparent;
+
+                                                        if sw.has-icon : Image {
+                                                            x: 2px;
+                                                            y: (parent.height - 32px) / 2;
+                                                            width: 32px;
+                                                            height: 32px;
+                                                            source: sw.icon;
+                                                            image-fit: contain;
+                                                        }
+                                                        if !sw.has-icon : Rectangle {
+                                                            x: 2px;
+                                                            y: (parent.height - 32px) / 2;
+                                                            width: 32px;
+                                                            height: 32px;
+                                                            background: #f2f2f2;
+                                                            border-width: 1px;
+                                                            border-color: #d8d8d8;
+                                                            border-radius: 6px;
+                                                            Text {
+                                                                text: sw.initial;
+                                                                font-size: 14px;
+                                                                font-weight: 600;
+                                                                color: #555555;
+                                                                horizontal-alignment: center;
+                                                                vertical-alignment: center;
+                                                                width: 100%;
+                                                                height: 100%;
+                                                            }
+                                                        }
+                                                    }
+
+                                                    VerticalLayout {
+                                                        horizontal-stretch: 1;
+                                                        alignment: center;
+                                                        spacing: 3px;
+                                                        HorizontalLayout {
+                                                            spacing: 6px;
+                                                            Text {
+                                                                text: sw.name;
+                                                                font-size: 13px;
+                                                                font-weight: 600;
+                                                                color: #111111;
+                                                                horizontal-stretch: 1;
+                                                                overflow: elide;
+                                                            }
+                                                            Tag {
+                                                                text: sw.tag;
+                                                                kind: sw.installed ? 2 : 0;
+                                                            }
+                                                        }
+                                                        if sw.meta != "" : Text {
+                                                            text: sw.meta;
+                                                            font-size: 11px;
+                                                            color: #555555;
+                                                            overflow: elide;
+                                                            width: 100%;
+                                                        }
+                                                        Text {
+                                                            text: sw.dir;
+                                                            font-size: 11px;
+                                                            color: #555555;
+                                                            overflow: elide;
+                                                            width: 100%;
+                                                        }
+                                                        Text {
+                                                            text: sw.relation;
+                                                            font-size: 11px;
+                                                            color: sw.installed ? #111111 : #777777;
+                                                            overflow: elide;
+                                                            width: 100%;
+                                                        }
+                                                    }
+
+                                                    MonoButton {
+                                                        btn-label: "查看文件夹";
+                                                        small: true;
+                                                        clicked => { root.locate-software(sw.dir); }
+                                                    }
+                                                }
+                                            }
+                                            if root.detail.software-total > root.detail.software.length : Text {
+                                                text: "还有 " + (root.detail.software-total - root.detail.software.length) + " 个软件没有列出，重新识别或查看更具体的子文件夹可缩小范围";
+                                                font-size: 11px;
+                                                color: #777777;
+                                                wrap: word-wrap;
+                                                width: 100%;
+                                            }
+                                        }
+
+                                        // Occupants
+                                        SectionTitle {
+                                            title: "占用它的程序";
+                                            count: "(" + root.detail.occupants.length + ")";
+                                        }
+                                        if root.detail.occupants.length == 0 : HintPanel {
+                                            text: "当前没有检测到正在占用它的程序";
+                                        }
+                                        if root.detail.occupants.length != 0 : VerticalLayout {
+                                            spacing: 6px;
+                                            for occ in root.detail.occupants : Rectangle {
+                                                height: occ_layout.preferred-height + 18px;
+                                                background: #ffffff;
+                                                border-width: 1px;
+                                                border-color: #cccccc;
+                                                border-radius: 4px;
+                                                occ_layout := VerticalLayout {
+                                                    x: 12px;
+                                                    y: 9px;
+                                                    width: parent.width - 24px;
+                                                    height: parent.height - 18px;
+                                                    spacing: 3px;
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        Text {
+                                                            text: occ.name;
+                                                            font-size: 13px;
+                                                            font-weight: 600;
+                                                            color: #111111;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Text {
+                                                            text: "PID " + occ.pid;
+                                                            font-size: 11px;
+                                                            color: #777777;
+                                                            vertical-alignment: center;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                    }
+                                                    Text {
+                                                        text: occ.exe;
+                                                        font-size: 11px;
+                                                        color: #555555;
+                                                        overflow: elide;
+                                                        width: 100%;
+                                                    }
+                                                    Text {
+                                                        text: occ.detail;
+                                                        font-size: 11px;
+                                                        color: #777777;
+                                                        overflow: elide;
+                                                        width: 100%;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // References
+                                        SectionTitle {
+                                            title: "引用它的程序 / 配置";
+                                            count: "(" + root.detail.references.length + ")";
+                                        }
+                                        if root.detail.references.length == 0 : HintPanel {
+                                            text: "没有在快捷方式、注册表、常见配置中发现这个路径";
+                                        }
+                                        if root.detail.references.length != 0 : VerticalLayout {
+                                            spacing: 6px;
+                                            for ref in root.detail.references : Rectangle {
+                                                height: ref_layout.preferred-height + 18px;
+                                                background: #ffffff;
+                                                border-width: 1px;
+                                                border-color: #cccccc;
+                                                border-radius: 4px;
+                                                ref_layout := VerticalLayout {
+                                                    x: 12px;
+                                                    y: 9px;
+                                                    width: parent.width - 24px;
+                                                    height: parent.height - 18px;
+                                                    spacing: 4px;
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        Tag { text: ref.kind; kind: 0; }
+                                                        Tag {
+                                                            text: ref.auto ? "可自动修改" : "仅提示";
+                                                            kind: ref.auto ? 2 : 1;
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                    }
+                                                    Text {
+                                                        text: ref.source;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        color: #111111;
+                                                        overflow: elide;
+                                                        width: 100%;
+                                                    }
+                                                    Text {
+                                                        text: ref.snippet;
+                                                        font-size: 11px;
+                                                        color: #555555;
+                                                        wrap: word-wrap;
+                                                        width: 100%;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+
+            // Bottom status bar
+            Rectangle {
+                height: 34px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #dedede;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.status-text;
+                        font-size: 12px;
+                        color: #555555;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    MonoButton {
+                        btn-label: "迁移记录";
+                        small: true;
+                        enabled: !root.busy;
+                        clicked => { root.open-history(); }
+                    }
+                    MonoButton {
+                        btn-label: "撤销上次迁移";
+                        small: true;
+                        enabled: root.can-undo && !root.busy;
+                        clicked => { root.undo-last(); }
+                    }
+                }
+            }
+        }
+
+        // Drag ghost
+        if root.drag-path != "" : Rectangle {
+            x: root.drag-x - 110px;
+            y: root.drag-y - 20px;
+            width: 220px;
+            height: 40px;
+            background: #111111;
+            border-radius: 5px;
+            opacity: 0.92;
+            Text {
+                text: "拖动迁移：" + root.drag-name;
+                font-size: 12px;
+                color: #ffffff;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+                x: 10px;
+                width: parent.width - 20px;
+            }
+        }
+
+        // Software modal
+        if root.software-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 820px;
+                height: min(660px, root.height - 60px);
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "本机软件";
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: #111111;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
+                        Text {
+                            text: root.software.length != root.software-total ? "找到 " + root.software.length + " / 共 " + root.software-total + " 个" : "共 " + root.software-total + " 个";
+                            font-size: 12px;
+                            color: #777777;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "重新识别";
+                            small: true;
+                            enabled: !root.busy;
+                            clicked => { root.refresh-software(); }
+                        }
+                        MonoButton {
+                            btn-label: "关闭";
+                            small: true;
+                            clicked => { root.close-software(); }
+                        }
+                    }
+
+                    Text {
+                        text: "安装版只读查看、禁止迁移；快捷方式识别的便携程序可迁移并更新快捷方式。";
+                        font-size: 12px;
+                        color: #555555;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.35;
+                    }
+
+                    sw_search := SearchBox {
+                        width: 100%;
+                        query <=> root.software-query;
+                        placeholder: "搜索软件名称、厂商、版本或路径";
+                        enabled: !root.busy;
+                        changed(q) => { root.software-query-changed(q); }
+                        cleared => { root.clear-software-query(); }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: #e0e0e0;
+                        border-radius: 4px;
+                        background: #ffffff;
+                        clip: true;
+
+                        if root.software.length == 0 : Text {
+                            text: root.software-total == 0 ? "没有识别到带安装目录的本机软件，可以点“重新识别”再试一次。" : "没有匹配的软件，换个关键词或清空搜索再试一次。";
+                            font-size: 13px;
+                            color: #777777;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            width: parent.width - 80px;
+                            x: 40px;
+                            height: 100%;
+                        }
+
+                        if root.software.length != 0 : ListView {
+                            width: 100%;
+                            height: 100%;
+
+                            for sw in root.software : Rectangle {
+                                height: 76px;
+                                background: transparent;
+
+                                Rectangle {
+                                    x: 8px;
+                                    y: 4px;
+                                    width: parent.width - 16px;
+                                    height: parent.height - 8px;
+                                    background: sw.installed ? #fafafa : #ffffff;
+                                    border-width: 1px;
+                                    border-color: #d6d6d6;
+                                    border-radius: 4px;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        spacing: 10px;
+
+                                        Rectangle {
+                                            width: 36px;
+                                            background: transparent;
+
+                                            if sw.has-icon : Image {
+                                                x: 2px;
+                                                y: (parent.height - 32px) / 2;
+                                                width: 32px;
+                                                height: 32px;
+                                                source: sw.icon;
+                                                image-fit: contain;
+                                            }
+                                            if !sw.has-icon : Rectangle {
+                                                x: 2px;
+                                                y: (parent.height - 32px) / 2;
+                                                width: 32px;
+                                                height: 32px;
+                                                background: #f2f2f2;
+                                                border-width: 1px;
+                                                border-color: #d8d8d8;
+                                                border-radius: 6px;
+                                                Text {
+                                                    text: sw.initial;
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    color: #555555;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: sw.name;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    color: #111111;
+                                                    horizontal-stretch: 1;
+                                                    overflow: elide;
+                                                }
+                                                Tag {
+                                                    text: sw.installed ? "安装版" : "快捷方式";
+                                                    kind: sw.installed ? 2 : 0;
+                                                }
+                                            }
+                                            Text {
+                                                text: sw.meta;
+                                                font-size: 11px;
+                                                color: #555555;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+                                            Text {
+                                                text: sw.dir;
+                                                font-size: 11px;
+                                                color: #555555;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+                                        }
+
+                                        MonoButton {
+                                            btn-label: "查看文件夹";
+                                            small: true;
+                                            clicked => { root.locate-software(sw.dir); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Undo confirm modal
+        if root.undo-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 580px;
+                height: min(500px, max(190px, undo_layout.preferred-height + 32px));
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                undo_layout := VerticalLayout {
+                    x: 20px;
+                    y: 16px;
+                    width: parent.width - 40px;
+                    height: parent.height - 32px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "撤销上次迁移";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+
+                    Text {
+                        text: root.undo-text;
+                        font-size: 13px;
+                        color: #333333;
+                        wrap: word-wrap;
+                        line-height-factor: 1.4;
+                        width: 100%;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "取消";
+                            enabled: !root.busy;
+                            clicked => { root.cancel-undo(); }
+                        }
+                        MonoButton {
+                            btn-label: "确认撤销";
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.confirm-undo(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // History modal
+        if root.history-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 820px;
+                height: min(640px, root.height - 60px);
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "迁移记录";
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: #111111;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.history.length != root.history-total ? "找到 " + root.history.length + " / 共 " + root.history-total + " 条" : "共 " + root.history-total + " 条";
+                            font-size: 12px;
+                            color: #777777;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "导出记录";
+                            small: true;
+                            enabled: root.history-total > 0 && !root.busy;
+                            clicked => { root.export-history(); }
+                        }
+                        MonoButton {
+                            btn-label: "清空记录";
+                            small: true;
+                            enabled: root.history-total > 0 && !root.busy;
+                            clicked => { root.ask-clear-history(); }
+                        }
+                        MonoButton {
+                            btn-label: "关闭";
+                            small: true;
+                            clicked => { root.close-history(); }
+                        }
+                    }
+
+                    Text {
+                        text: "迁移日志和引用备份都会保留。可打开报告、修复旧引用、导出或清空列表（不删除日志）。";
+                        font-size: 12px;
+                        color: #555555;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.35;
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        height: 44px;
+                        border-width: 1px;
+                        border-color: #e6e6e6;
+                        background: #ffffff;
+
+                        hist_search := SearchBox {
+                            x: 10px;
+                            y: 5px;
+                            width: parent.width - 20px;
+                            query <=> root.history-query;
+                            placeholder: "搜索时间、文件夹路径或状态（已撤销 / 位置不存在）";
+                            enabled: !root.busy;
+                            changed(q) => { root.history-query-changed(q); }
+                            cleared => { root.clear-history-query(); }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: #e0e0e0;
+                        border-radius: 4px;
+                        background: #ffffff;
+                        clip: true;
+
+                        if root.history.length == 0 : Text {
+                            text: root.history-total == 0 ? "还没有迁移记录。" : "没有匹配的迁移记录，换个关键词或清空搜索再试一次。";
+                            font-size: 13px;
+                            color: #777777;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            width: parent.width - 80px;
+                            x: 40px;
+                            height: 100%;
+                        }
+
+                        if root.history.length != 0 : ListView {
+                            width: 100%;
+                            height: 100%;
+
+                            for h in root.history : Rectangle {
+                                height: 104px;
+                                background: transparent;
+
+                                Rectangle {
+                                    x: 8px;
+                                    y: 4px;
+                                    width: parent.width - 16px;
+                                    height: parent.height - 8px;
+                                    background: #fafafa;
+                                    border-width: 1px;
+                                    border-color: #d6d6d6;
+                                    border-radius: 4px;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: h.time;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    color: #111111;
+                                                }
+                                                Tag {
+                                                    text: h.undone ? "已撤销" : "已执行";
+                                                    kind: h.undone ? 0 : 2;
+                                                }
+                                                if !h.current-exists : Tag {
+                                                    text: "位置不存在";
+                                                    kind: 1;
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+                                            Text {
+                                                text: "原位置：" + h.old-path;
+                                                font-size: 11px;
+                                                color: #555555;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+                                            Text {
+                                                text: (h.undone ? "当前位置（已还原）：" : "现位置：") + h.current-path;
+                                                font-size: 11px;
+                                                color: h.current-exists ? #111111 : #777777;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+                                            Text {
+                                                text: h.meta;
+                                                font-size: 11px;
+                                                color: #555555;
+                                                overflow: elide;
+                                                width: 100%;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 6px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                MonoButton {
+                                                    btn-label: "打开报告";
+                                                    small: true;
+                                                    enabled: h.log-dir != "";
+                                                    clicked => { root.open-report(h.log-dir); }
+                                                }
+                                                MonoButton {
+                                                    btn-label: "打开日志文件夹";
+                                                    small: true;
+                                                    enabled: h.log-dir != "";
+                                                    clicked => { root.reveal-log(h.log-dir); }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                MonoButton {
+                                                    btn-label: "打开现位置";
+                                                    small: true;
+                                                    enabled: h.current-path != "" && h.current-exists;
+                                                    clicked => { root.open-path(h.current-path); }
+                                                }
+                                                MonoButton {
+                                                    btn-label: "修复引用";
+                                                    small: true;
+                                                    enabled: h.can-repair;
+                                                    clicked => { root.repair-history-references(h.log-dir); }
+                                                }
+                                                MonoButton {
+                                                    btn-label: "移除记录";
+                                                    small: true;
+                                                    enabled: h.log-dir != "";
+                                                    clicked => { root.remove-history(h.log-dir); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clear history confirm modal
+        if root.history-clear-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 480px;
+                height: 236px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "清空迁移记录";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+
+                    Text {
+                        text: "将从列表中隐藏全部 " + root.history-clear-count + " 条迁移记录（包括当前搜索未显示的记录）。";
+                        font-size: 13px;
+                        color: #333333;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.4;
+                    }
+
+                    Text {
+                        text: "日志文件夹、报告、引用备份和撤销上次迁移的能力仍会保留，不会被删除。";
+                        font-size: 12px;
+                        color: #666666;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.4;
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "取消";
+                            clicked => { root.cancel-clear-history(); }
+                        }
+                        MonoButton {
+                            btn-label: "确认清空";
+                            primary: true;
+                            clicked => { root.confirm-clear-history(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Confirm modal
+        if root.confirm-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 700px;
+                height: 570px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.confirm-title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+
+                    Rectangle {
+                        height: confirm_summary.preferred-height + 20px;
+                        background: #f7f7f7;
+                        border-width: 1px;
+                        border-color: #dddddd;
+                        border-radius: 4px;
+                        confirm_summary := VerticalLayout {
+                            x: 12px;
+                            y: 10px;
+                            width: parent.width - 24px;
+                            height: parent.height - 20px;
+                            spacing: 5px;
+                            for line in root.confirm-summary : Text {
+                                text: line;
+                                font-size: 12px;
+                                color: #222222;
+                                wrap: word-wrap;
+                                width: 100%;
+                                line-height-factor: 1.35;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.confirm-note;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #111111;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    Text {
+                        text: "预演清单（确认前不会移动任何文件）：";
+                        font-size: 12px;
+                        color: #555555;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: #e0e0e0;
+                        border-radius: 4px;
+                        background: #ffffff;
+                        clip: true;
+
+                        ListView {
+                            width: 100%;
+                            height: 100%;
+                            for line in root.plan-lines : Rectangle {
+                                height: max(26px, line_text.preferred-height + 8px);
+                                background: line.kind == 2 ? #ededed : (line.kind == 1 ? #fafafa : #ffffff);
+                                border-width: 1px;
+                                border-color: line.kind == 2 ? #999999 : #eeeeee;
+                                border-radius: 3px;
+                                line_text := Text {
+                                    x: 8px;
+                                    y: 4px;
+                                    width: parent.width - 16px;
+                                    text: (line.kind == 1 ? "注意：" : (line.kind == 2 ? "禁止/风险：" : (line.kind == 3 ? "将修改：" : "• "))) + line.text;
+                                    font-size: 12px;
+                                    color: line.kind == 2 ? #111111 : #333333;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "取消";
+                            enabled: !root.busy;
+                            clicked => { root.cancel-confirm(); }
+                        }
+                        MonoButton {
+                            btn-label: root.confirm-action-label;
+                            primary: true;
+                            enabled: root.confirm-enabled && !root.busy;
+                            clicked => { root.confirm-migration(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Result modal
+        if root.result-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+            TouchArea { clicked => {} }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 580px;
+                height: min(620px, max(220px, result_layout.preferred-height + 32px));
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+                result_layout := VerticalLayout {
+                    x: 20px;
+                    y: 16px;
+                    width: parent.width - 40px;
+                    height: parent.height - 32px;
+                    spacing: 12px;
+                    Text {
+                        text: root.result-title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+                    Rectangle {
+                        height: min(400px, max(28px, root.result-text-height * 1px));
+                        width: 100%;
+                        background: transparent;
+                        clip: true;
+                        Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-width: 540px;
+                            content-height: result_text.preferred-height;
+                            interactive: true;
+                            result_text := Text {
+                                text: root.result-message;
+                                font-size: 13px;
+                                color: #333333;
+                                wrap: word-wrap;
+                                line-height-factor: 1.4;
+                                width: 540px;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.result-open-path != "" : MonoButton {
+                            btn-label: "打开文件夹";
+                            clicked => { root.open-path(root.result-open-path); }
+                        }
+                        if root.result-log-dir != "" : MonoButton {
+                            btn-label: "打开日志文件夹";
+                            clicked => { root.reveal-log(root.result-log-dir); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: root.result-ok ? "完成" : "知道了";
+                            primary: true;
+                            clicked => { root.close-result(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Busy overlay
+        if root.busy : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #ffffffaa;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 380px;
+                height: root.busy-progress >= 0 ? 110px : 86px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #222222;
+                border-radius: 5px;
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    alignment: center;
+                    Text {
+                        text: root.busy-text;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: #111111;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+                    if root.busy-progress >= 0 : Rectangle {
+                        height: 10px;
+                        width: 100%;
+                        background: #f0f0f0;
+                        border-width: 1px;
+                        border-color: #222222;
+                        border-radius: 2px;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: parent.width * max(0, min(1, root.busy-progress / 100));
+                            background: #111111;
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
