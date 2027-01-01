@@ -58,6 +58,7 @@ export struct DriveChip {
     label: string,
     free-text: string,
     used-ratio: float,
+    selected: bool,
 }
 
 export struct TargetDrive {
@@ -78,6 +79,7 @@ export struct HistoryRow {
     undone: bool,
     log-dir: string,
     can-repair: bool,
+    hidden: bool,
 }
 
 export struct Detail {
@@ -145,9 +147,9 @@ component FooterVersionLink inherits Rectangle {
 
     version_label := Text {
         x: 6px;
-        y: 3px;
+        y: 0px;
         width: parent.width - 12px;
-        height: 20px;
+        height: parent.height;
         text: root.label;
         font-size: 12px;
         color: !root.enabled ? #aaaaaa : (touch.has-hover ? #444444 : #888888);
@@ -156,7 +158,7 @@ component FooterVersionLink inherits Rectangle {
     }
     Rectangle {
         x: 6px;
-        y: 22px;
+        y: 21px;
         width: parent.width - 12px;
         height: 1px;
         background: !root.enabled ? #d0d0d0 : (touch.has-hover ? #666666 : #b5b5b5);
@@ -178,6 +180,7 @@ component DriveButton inherits Rectangle {
     in property <string> chip-label;
     in property <string> free-text;
     in property <float> used-ratio: 0.0;
+    in property <bool> selected: false;
     in property <bool> enabled: true;
     callback clicked();
 
@@ -185,8 +188,8 @@ component DriveButton inherits Rectangle {
     width: 108px;
     border-radius: 4px;
     border-width: 1px;
-    border-color: !root.enabled ? #d8d8d8 : (touch.has-hover ? #111111 : #222222);
-    background: !root.enabled ? #ececec : (touch.has-hover ? #f7f7f7 : #ffffff);
+    border-color: !root.enabled ? #d8d8d8 : (root.selected || touch.has-hover ? #111111 : #222222);
+    background: !root.enabled ? #ececec : (root.selected ? #111111 : (touch.has-hover ? #f7f7f7 : #ffffff));
     clip: true;
 
     Text {
@@ -196,7 +199,7 @@ component DriveButton inherits Rectangle {
         text: root.chip-label;
         font-size: 11px;
         font-weight: 600;
-        color: !root.enabled ? #999999 : #111111;
+        color: !root.enabled ? #999999 : (root.selected ? #ffffff : #111111);
         vertical-alignment: center;
     }
     Text {
@@ -206,7 +209,7 @@ component DriveButton inherits Rectangle {
         height: 15px;
         text: root.free-text;
         font-size: 10px;
-        color: !root.enabled ? #999999 : #555555;
+        color: !root.enabled ? #999999 : (root.selected ? #dddddd : #555555);
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
@@ -217,12 +220,12 @@ component DriveButton inherits Rectangle {
         width: parent.width - 16px;
         height: 4px;
         border-radius: 2px;
-        background: !root.enabled ? #dddddd : #e6e6e6;
+        background: !root.enabled ? #dddddd : (root.selected ? #555555 : #e6e6e6);
         Rectangle {
             width: parent.width * min(1.0, max(0.0, root.used-ratio));
             height: parent.height;
             border-radius: 2px;
-            background: !root.enabled ? #b5b5b5 : #444444;
+            background: !root.enabled ? #b5b5b5 : (root.selected ? #ffffff : #444444);
         }
     }
 
@@ -538,11 +541,14 @@ export component AppWindow inherits Window {
     in-out property <[BatchItem]> batch-items: [];
     in-out property <string> batch-summary: "";
     in-out property <bool> busy: false;
+    in-out property <bool> busy-inline: false;
+    property <bool> locked: root.busy && !root.busy-inline;
     in-out property <string> busy-text: "正在扫描…";
     in-out property <int> busy-progress: -1;
     in-out property <string> status-text: "就绪";
     in-out property <string> version-text: "";
     in-out property <[DriveChip]> drives: [];
+    in-out property <string> active-drive: "";
     in-out property <[TargetDrive]> target-drives: [];
     in-out property <string> target-parent: "";
     in-out property <string> target-final: "";
@@ -569,13 +575,22 @@ export component AppWindow inherits Window {
     in-out property <string> undo-text: "";
     in-out property <[HistoryRow]> history: [];
     in-out property <int> history-total: 0;
+    in-out property <int> history-match-count: 0;
+    in-out property <int> history-hidden-count: 0;
+    in-out property <bool> history-show-hidden: false;
     in-out property <string> history-query: "";
     in-out property <bool> history-open: false;
     in-out property <bool> history-clear-open: false;
     in-out property <int> history-clear-count: 0;
+    in-out property <bool> history-clear-data-open: false;
+    in-out property <string> data-dir-info: "";
+    in-out property <string> data-dir-summary: "";
     in-out property <string> result-log-dir: "";
+    in-out property <string> result-copy-feedback: "";
+    in-out property <bool> result-clear-failed: false;
     in-out property <string> result-open-path: "";
     in-out property <int> result-text-height: 40;
+    in-out property <string> result-notice: "";
     in-out property <bool> update-open: false;
     in-out property <string> update-title: "";
     in-out property <string> update-message: "";
@@ -634,6 +649,7 @@ export component AppWindow inherits Window {
     callback locate-software(string);
     callback close-software();
     callback open-history();
+    callback open-data-dir();
     callback close-history();
     callback history-query-changed(string);
     callback clear-history-query();
@@ -641,7 +657,15 @@ export component AppWindow inherits Window {
     callback ask-clear-history();
     callback cancel-clear-history();
     callback confirm-clear-history();
+    callback restore-hidden-history();
+    callback toggle-history-hidden();
+    callback restore-hidden-item(string);
+    callback ask-clear-data();
+    callback cancel-clear-data();
+    callback confirm-clear-data();
+    callback retry-clear-data();
     callback reveal-log(string);
+    callback copy-log-path(string);
     callback open-path(string);
     callback open-report(string);
     callback remove-history(string);
@@ -651,14 +675,14 @@ export component AppWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
-            if (!root.busy && event.modifiers.control
+            if (!root.locked && event.modifiers.control
                 && (event.text == "f" || event.text == "F")
                 && !root.result-open && !root.confirm-open && !root.undo-open
                 && !root.history-open && !root.software-open) {
                 folder_search.focus-input();
                 return accept;
             }
-            if (event.text == Key.Escape && !root.busy) {
+            if (event.text == Key.Escape && !root.locked) {
                 if (root.update-open) {
                     root.close-update();
                     return accept;
@@ -673,6 +697,10 @@ export component AppWindow inherits Window {
                 }
                 if (root.undo-open) {
                     root.cancel-undo();
+                    return accept;
+                }
+                if (root.history-clear-data-open) {
+                    root.cancel-clear-data();
                     return accept;
                 }
                 if (root.history-clear-open) {
@@ -725,14 +753,14 @@ export component AppWindow inherits Window {
 
                     MonoButton {
                         btn-label: "本机软件";
-                        enabled: !root.busy;
+                        enabled: !root.locked;
                         clicked => { root.open-software(); }
                     }
 
                     MonoButton {
                         btn-label: "批量迁移";
                         active: root.batch-mode;
-                        enabled: !root.busy;
+                        enabled: !root.locked;
                         clicked => { root.toggle-batch-mode(); }
                     }
 
@@ -755,13 +783,14 @@ export component AppWindow inherits Window {
                         chip-label: d.label;
                         free-text: d.free-text;
                         used-ratio: d.used-ratio;
-                        enabled: !root.busy;
+                        selected: d.selected;
+                        enabled: !root.locked;
                         clicked => { root.scan-drive(d.label); }
                     }
 
                     Rectangle { horizontal-stretch: 1; }
 
-                    if root.busy : Rectangle {
+                    if root.busy && !root.busy-inline : Rectangle {
                         width: busy_text.preferred-width + 12px;
                         height: 34px;
                         busy_text := Text {
@@ -776,7 +805,7 @@ export component AppWindow inherits Window {
 
                     MonoButton {
                         btn-label: "刷新磁盘";
-                        enabled: !root.busy;
+                        enabled: !root.locked;
                         clicked => { root.refresh-drives(); }
                     }
                 }
@@ -873,21 +902,21 @@ export component AppWindow inherits Window {
                                         btn-label: "名称";
                                         small: true;
                                         active: root.sort-mode == 0;
-                                        enabled: !root.busy;
+                                        enabled: !root.locked;
                                         clicked => { root.sort-mode-changed(0); }
                                     }
                                     MonoButton {
                                         btn-label: "大小";
                                         small: true;
                                         active: root.sort-mode == 1;
-                                        enabled: !root.busy;
+                                        enabled: !root.locked;
                                         clicked => { root.sort-mode-changed(1); }
                                     }
                                     MonoButton {
                                         btn-label: "风险";
                                         small: true;
                                         active: root.sort-mode == 2;
-                                        enabled: !root.busy;
+                                        enabled: !root.locked;
                                         clicked => { root.sort-mode-changed(2); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
@@ -895,7 +924,7 @@ export component AppWindow inherits Window {
                                         btn-label: "仅可迁移";
                                         small: true;
                                         active: root.only-migratable;
-                                        enabled: !root.busy;
+                                        enabled: !root.locked;
                                         clicked => { root.only-migratable-changed(!root.only-migratable); }
                                     }
                                 }
@@ -914,7 +943,7 @@ export component AppWindow inherits Window {
                                     width: parent.width - 20px;
                                     query <=> root.folder-query;
                                     placeholder: "搜索文件夹名称或路径";
-                                    enabled: !root.busy;
+                                    enabled: !root.locked;
                                     changed(q) => { root.folder-query-changed(q); }
                                     cleared => { root.clear-folder-query(); }
                                 }
@@ -1154,7 +1183,7 @@ export component AppWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 8px;
                                             Text {
-                                                text: "目标父文件夹";
+                                                text: "目标文件夹";
                                                 font-size: 13px;
                                                 font-weight: 600;
                                                 color: #111111;
@@ -1171,20 +1200,20 @@ export component AppWindow inherits Window {
                                         TargetPickerRow {
                                             width: 100%;
                                             path <=> root.target-parent;
-                                            placeholder: "选择或输入目标父文件夹";
-                                            enabled: !root.busy;
+                                            placeholder: "选择或输入目标文件夹";
+                                            enabled: !root.locked;
                                             input-changed(p) => { root.target-input-changed(p); }
                                             clear-requested => { root.clear-target(); }
                                             choose-requested => { root.choose-target-folder(); }
                                             submitted => {
-                                                if root.batch-selected.length > 0 && !root.busy && root.target-ready {
+                                                if root.batch-selected.length > 0 && !root.locked && root.target-ready {
                                                     root.prepare-batch-migration(root.target-parent);
                                                 }
                                             }
                                         }
                                         if root.target-drives.length > 0 : TargetDrivePicker {
                                             drives: root.target-drives;
-                                            enabled: !root.busy;
+                                            enabled: !root.locked;
                                             picked(label) => { root.pick-target-drive(label); }
                                         }
                                         if root.target-error != "" : Text {
@@ -1207,12 +1236,12 @@ export component AppWindow inherits Window {
                                             MonoButton {
                                                 btn-label: "批量预演";
                                                 primary: true;
-                                                enabled: root.batch-selected.length > 0 && !root.busy && root.target-ready;
+                                                enabled: root.batch-selected.length > 0 && !root.locked && root.target-ready;
                                                 clicked => { root.prepare-batch-migration(root.target-parent); }
                                             }
                                             MonoButton {
                                                 btn-label: "清空已选";
-                                                enabled: root.batch-selected.length > 0 && !root.busy;
+                                                enabled: root.batch-selected.length > 0 && !root.locked;
                                                 clicked => { root.clear-batch(); }
                                             }
                                             Rectangle { horizontal-stretch: 1; }
@@ -1287,7 +1316,7 @@ export component AppWindow inherits Window {
                                                     MonoButton {
                                                         small: true;
                                                         btn-label: "移除";
-                                                        enabled: !root.busy;
+                                                        enabled: !root.locked;
                                                         clicked => { root.remove-batch-folder(item.path); }
                                                     }
                                                 }
@@ -1422,12 +1451,12 @@ export component AppWindow inherits Window {
                                                     width: 100%;
                                                     path <=> root.target-parent;
                                                     placeholder: "选择或输入目标文件夹";
-                                                    enabled: !root.busy;
+                                                    enabled: !root.locked;
                                                     input-changed(p) => { root.target-input-changed(p); }
                                                     clear-requested => { root.clear-target(); }
                                                     choose-requested => { root.choose-target-folder(); }
                                                     submitted => {
-                                                        if root.detail.can-migrate && !root.busy && root.target-ready {
+                                                        if root.detail.can-migrate && !root.locked && root.target-ready {
                                                             root.prepare-migration(root.detail.path, root.target-parent);
                                                         }
                                                     }
@@ -1435,7 +1464,7 @@ export component AppWindow inherits Window {
 
                                                 if root.target-drives.length > 0 : TargetDrivePicker {
                                                     drives: root.target-drives;
-                                                    enabled: !root.busy;
+                                                    enabled: !root.locked;
                                                     picked(label) => { root.pick-target-drive(label); }
                                                 }
 
@@ -1467,12 +1496,12 @@ export component AppWindow inherits Window {
                                                     MonoButton {
                                                         btn-label: "开始迁移（预演）";
                                                         primary: true;
-                                                        enabled: root.detail.can-migrate && !root.busy && root.target-ready;
+                                                        enabled: root.detail.can-migrate && !root.locked && root.target-ready;
                                                         clicked => { root.prepare-migration(root.detail.path, root.target-parent); }
                                                     }
                                                     MonoButton {
                                                         btn-label: "重新扫描";
-                                                        enabled: !root.busy;
+                                                        enabled: !root.locked;
                                                         clicked => { root.rescan-folder(); }
                                                     }
                                                     Rectangle { horizontal-stretch: 1; }
@@ -1717,14 +1746,20 @@ export component AppWindow inherits Window {
 
             // Bottom status bar
             Rectangle {
-                height: 34px;
+                height: 38px;
                 background: #ffffff;
                 border-width: 1px;
                 border-color: #dedede;
 
                 HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
                     padding-left: 16px;
                     padding-right: 12px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
                     spacing: 10px;
                     Text {
                         text: root.status-text;
@@ -1734,22 +1769,22 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
-                    FooterVersionLink {
-                        label: root.version-text;
-                        enabled: !root.busy;
-                        clicked => { root.check-update(); }
-                    }
                     MonoButton {
                         btn-label: "迁移记录";
                         small: true;
-                        enabled: !root.busy;
+                        enabled: !root.locked;
                         clicked => { root.open-history(); }
                     }
                     MonoButton {
                         btn-label: "撤销上次迁移";
                         small: true;
-                        enabled: root.can-undo && !root.busy;
+                        enabled: root.can-undo && !root.locked;
                         clicked => { root.undo-last(); }
+                    }
+                    FooterVersionLink {
+                        label: root.version-text;
+                        enabled: !root.locked;
+                        clicked => { root.check-update(); }
                     }
                 }
             }
@@ -1825,7 +1860,7 @@ export component AppWindow inherits Window {
                         MonoButton {
                             btn-label: "重新识别";
                             small: true;
-                            enabled: !root.busy;
+                            enabled: !root.locked;
                             clicked => { root.refresh-software(); }
                         }
                         MonoButton {
@@ -1848,7 +1883,7 @@ export component AppWindow inherits Window {
                         width: 100%;
                         query <=> root.software-query;
                         placeholder: "搜索软件名称、厂商、版本或路径";
-                        enabled: !root.busy;
+                        enabled: !root.locked;
                         changed(q) => { root.software-query-changed(q); }
                         cleared => { root.clear-software-query(); }
                     }
@@ -2031,13 +2066,13 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                         MonoButton {
                             btn-label: "取消";
-                            enabled: !root.busy;
+                            enabled: !root.locked;
                             clicked => { root.cancel-undo(); }
                         }
                         MonoButton {
                             btn-label: "确认撤销";
                             primary: true;
-                            enabled: !root.busy;
+                            enabled: !root.locked;
                             clicked => { root.confirm-undo(); }
                         }
                     }
@@ -2058,7 +2093,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 820px;
+                width: min(960px, root.width - 40px);
                 height: min(640px, root.height - 60px);
                 background: #ffffff;
                 border-width: 1px;
@@ -2083,23 +2118,41 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: root.history.length != root.history-total ? "找到 " + root.history.length + " / 共 " + root.history-total + " 条" : "共 " + root.history-total + " 条";
+                            text: (root.history-match-count != root.history-total ? "找到 " + root.history-match-count + " / 共 " + root.history-total + " 条" : "共 " + root.history-total + " 条") + (root.history-hidden-count > 0 ? " · 已隐藏 " + root.history-hidden-count + " 条" : "");
                             font-size: 12px;
                             color: #777777;
                             vertical-alignment: center;
                         }
                         Rectangle { horizontal-stretch: 1; }
                         MonoButton {
+                            btn-label: "打开数据目录";
+                            small: true;
+                            enabled: !root.locked;
+                            clicked => { root.open-data-dir(); }
+                        }
+                        MonoButton {
                             btn-label: "导出记录";
                             small: true;
-                            enabled: root.history-total > 0 && !root.busy;
+                            enabled: root.history-total > 0 && !root.locked;
                             clicked => { root.export-history(); }
                         }
                         MonoButton {
-                            btn-label: "清空记录";
+                            btn-label: "从列表隐藏";
                             small: true;
-                            enabled: root.history-total > 0 && !root.busy;
+                            enabled: root.history-total > 0 && !root.locked;
                             clicked => { root.ask-clear-history(); }
+                        }
+                        MonoButton {
+                            btn-label: "恢复已隐藏";
+                            small: true;
+                            enabled: root.history-hidden-count > 0 && !root.locked;
+                            clicked => { root.restore-hidden-history(); }
+                        }
+                        MonoButton {
+                            btn-label: "清理数据…";
+                            small: true;
+                            enabled: !root.locked;
+                            clicked => { root.ask-clear-data(); }
                         }
                         MonoButton {
                             btn-label: "关闭";
@@ -2108,10 +2161,29 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "迁移日志和引用备份都会保留。可打开报告、修复旧引用、导出，或仅从列表隐藏记录（可恢复显示）；如需彻底删除请用“清理数据…”。";
+                            font-size: 12px;
+                            color: #555555;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            line-height-factor: 1.35;
+                        }
+                        MonoButton {
+                            btn-label: root.history-show-hidden ? "收起已隐藏" : "显示已隐藏";
+                            small: true;
+                            active: root.history-show-hidden;
+                            enabled: root.history-hidden-count > 0 && !root.locked;
+                            clicked => { root.toggle-history-hidden(); }
+                        }
+                    }
+
                     Text {
-                        text: "迁移日志和引用备份都会保留。可打开报告、修复旧引用、导出或清空列表（不删除日志）。";
+                        text: root.data-dir-info;
                         font-size: 12px;
-                        color: #555555;
+                        color: #777777;
                         wrap: word-wrap;
                         width: 100%;
                         line-height-factor: 1.35;
@@ -2130,7 +2202,7 @@ export component AppWindow inherits Window {
                             width: parent.width - 20px;
                             query <=> root.history-query;
                             placeholder: "搜索时间、文件夹路径或状态（已撤销 / 位置不存在）";
-                            enabled: !root.busy;
+                            enabled: !root.locked;
                             changed(q) => { root.history-query-changed(q); }
                             cleared => { root.clear-history-query(); }
                         }
@@ -2169,9 +2241,9 @@ export component AppWindow inherits Window {
                                     y: 4px;
                                     width: parent.width - 16px;
                                     height: parent.height - 8px;
-                                    background: #fafafa;
+                                    background: h.hidden ? #f1f1f1 : #fafafa;
                                     border-width: 1px;
-                                    border-color: #d6d6d6;
+                                    border-color: h.hidden ? #dddddd : #d6d6d6;
                                     border-radius: 4px;
 
                                     HorizontalLayout {
@@ -2192,11 +2264,15 @@ export component AppWindow inherits Window {
                                                     text: h.time;
                                                     font-size: 13px;
                                                     font-weight: 600;
-                                                    color: #111111;
+                                                    color: h.hidden ? #888888 : #111111;
                                                 }
                                                 Tag {
                                                     text: h.undone ? "已撤销" : "已执行";
                                                     kind: h.undone ? 0 : 2;
+                                                }
+                                                if h.hidden : Tag {
+                                                    text: "已隐藏";
+                                                    kind: 0;
                                                 }
                                                 if !h.current-exists : Tag {
                                                     text: "位置不存在";
@@ -2207,21 +2283,21 @@ export component AppWindow inherits Window {
                                             Text {
                                                 text: "原位置：" + h.old-path;
                                                 font-size: 11px;
-                                                color: #555555;
+                                                color: h.hidden ? #8a8a8a : #555555;
                                                 overflow: elide;
                                                 width: 100%;
                                             }
                                             Text {
                                                 text: (h.undone ? "当前位置（已还原）：" : "现位置：") + h.current-path;
                                                 font-size: 11px;
-                                                color: h.current-exists ? #111111 : #777777;
+                                                color: h.hidden ? #8a8a8a : (h.current-exists ? #111111 : #777777);
                                                 overflow: elide;
                                                 width: 100%;
                                             }
                                             Text {
                                                 text: h.meta;
                                                 font-size: 11px;
-                                                color: #555555;
+                                                color: h.hidden ? #8a8a8a : #555555;
                                                 overflow: elide;
                                                 width: 100%;
                                             }
@@ -2259,7 +2335,13 @@ export component AppWindow inherits Window {
                                                     enabled: h.can-repair;
                                                     clicked => { root.repair-history-references(h.log-dir); }
                                                 }
-                                                MonoButton {
+                                                if h.hidden : MonoButton {
+                                                    btn-label: "恢复显示";
+                                                    small: true;
+                                                    enabled: h.log-dir != "" && !root.locked;
+                                                    clicked => { root.restore-hidden-item(h.log-dir); }
+                                                }
+                                                if !h.hidden : MonoButton {
                                                     btn-label: "移除记录";
                                                     small: true;
                                                     enabled: h.log-dir != "";
@@ -2305,7 +2387,7 @@ export component AppWindow inherits Window {
                     spacing: 10px;
 
                     Text {
-                        text: "清空迁移记录";
+                        text: "从列表隐藏记录";
                         font-size: 18px;
                         font-weight: 600;
                         color: #111111;
@@ -2339,9 +2421,90 @@ export component AppWindow inherits Window {
                             clicked => { root.cancel-clear-history(); }
                         }
                         MonoButton {
-                            btn-label: "确认清空";
+                            btn-label: "隐藏全部";
                             primary: true;
                             clicked => { root.confirm-clear-history(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clear user data confirm modal
+        if root.history-clear-data-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000055;
+
+            TouchArea {
+                clicked => {}
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 560px;
+                height: 280px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #111111;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "清理全部用户数据";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #111111;
+                    }
+
+                    Text {
+                        text: "将永久删除 FolderMigrationAssistant 数据目录中的全部内容，包括迁移日志、报告、导出记录、引用备份、撤销记录、软件图标缓存和界面设置。";
+                        font-size: 13px;
+                        color: #333333;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.4;
+                    }
+
+                    Text {
+                        text: root.data-dir-summary;
+                        font-size: 12px;
+                        color: #666666;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.35;
+                    }
+
+                    Text {
+                        text: root.can-undo ? "注意：当前仍可撤销上次迁移；清理后撤销记录会一并删除，已迁移的文件夹无法再一键撤销，但文件夹本身不受影响。" : "清理后不可恢复；已经迁移过的文件夹本身不受影响。";
+                        font-size: 13px;
+                        color: #111111;
+                        wrap: word-wrap;
+                        width: 100%;
+                        line-height-factor: 1.4;
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        MonoButton {
+                            btn-label: "取消";
+                            clicked => { root.cancel-clear-data(); }
+                        }
+                        MonoButton {
+                            btn-label: "确认清理数据";
+                            primary: true;
+                            clicked => { root.confirm-clear-data(); }
                         }
                     }
                 }
@@ -2456,13 +2619,13 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                         MonoButton {
                             btn-label: "取消";
-                            enabled: !root.busy;
+                            enabled: !root.locked;
                             clicked => { root.cancel-confirm(); }
                         }
                         MonoButton {
                             btn-label: root.confirm-action-label;
                             primary: true;
-                            enabled: root.confirm-enabled && !root.busy;
+                            enabled: root.confirm-enabled && !root.locked;
                             clicked => { root.confirm-migration(); }
                         }
                     }
@@ -2479,7 +2642,7 @@ export component AppWindow inherits Window {
             Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 580px;
+                width: 700px;
                 height: min(620px, max(220px, result_layout.preferred-height + 32px));
                 background: #ffffff;
                 border-width: 1px;
@@ -2498,6 +2661,24 @@ export component AppWindow inherits Window {
                         font-weight: 600;
                         color: #111111;
                     }
+                    if root.result-notice != "" : Rectangle {
+                        width: 100%;
+                        height: result_notice_text.preferred-height + 20px;
+                        background: #f7f7f7;
+                        border-width: 1px;
+                        border-color: #111111;
+                        border-radius: 4px;
+                        result_notice_text := Text {
+                            x: 12px;
+                            y: 10px;
+                            width: parent.width - 24px;
+                            text: root.result-notice;
+                            font-size: 12px;
+                            color: #111111;
+                            wrap: word-wrap;
+                            line-height-factor: 1.4;
+                        }
+                    }
                     Rectangle {
                         height: min(400px, max(28px, root.result-text-height * 1px));
                         width: 100%;
@@ -2506,7 +2687,7 @@ export component AppWindow inherits Window {
                         Flickable {
                             width: 100%;
                             height: 100%;
-                            content-width: 540px;
+                            content-width: 660px;
                             content-height: result_text.preferred-height;
                             interactive: true;
                             result_text := Text {
@@ -2515,9 +2696,16 @@ export component AppWindow inherits Window {
                                 color: #333333;
                                 wrap: word-wrap;
                                 line-height-factor: 1.4;
-                                width: 540px;
+                                width: 660px;
                             }
                         }
+                    }
+                    if root.result-copy-feedback != "" : Text {
+                        text: root.result-copy-feedback;
+                        font-size: 12px;
+                        color: #555555;
+                        wrap: word-wrap;
+                        width: 100%;
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -2528,6 +2716,18 @@ export component AppWindow inherits Window {
                         if root.result-log-dir != "" : MonoButton {
                             btn-label: "打开日志文件夹";
                             clicked => { root.reveal-log(root.result-log-dir); }
+                        }
+                        if root.result-log-dir != "" : MonoButton {
+                            btn-label: "复制日志路径";
+                            clicked => { root.copy-log-path(root.result-log-dir); }
+                        }
+                        if root.result-clear-failed : MonoButton {
+                            btn-label: "打开数据目录";
+                            clicked => { root.open-data-dir(); }
+                        }
+                        if root.result-clear-failed : MonoButton {
+                            btn-label: "重试清理";
+                            clicked => { root.retry-clear-data(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         MonoButton {
@@ -2621,7 +2821,7 @@ export component AppWindow inherits Window {
         }
 
         // Busy overlay
-        if root.busy : Rectangle {
+        if root.busy && !root.busy-inline : Rectangle {
             width: 100%;
             height: 100%;
             background: #ffffffaa;

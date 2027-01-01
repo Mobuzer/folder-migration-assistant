@@ -13,6 +13,8 @@ use crate::util::{
     timestamp_string, DirStats,
 };
 
+pub const REFERENCE_UPDATE_NOTICE: &str = "重要提示：本工具只移动文件夹本身，不会自动修改计划任务、注册表、二进制配置、数据库或快捷方式中写死的旧路径。迁移完成后，请打开相关软件确认路径是否正常，必要时手动更新引用。";
+
 #[derive(Clone, Debug, Default)]
 pub struct MigrationPlan {
     pub old_path: String,
@@ -74,7 +76,7 @@ pub fn preview_migration(
     p.new_path = new_path.clone();
     if !Path::new(&target_parent).is_dir() {
         p.structural_issues
-            .push("目标父目录不存在或不是文件夹".into());
+            .push("目标位置不存在或不是文件夹".into());
     } else if is_drive_root(&target_parent) {
         p.warnings
             .push("目标是磁盘根目录，请确认你清楚要放在这里".into());
@@ -296,18 +298,16 @@ pub struct HistoryItem {
     pub undone: bool,
     pub cross_volume: bool,
     pub log_dir: String,
+    pub hidden: bool,
 }
 
 /// Lists past migrations (from logs/*/receipt.json), newest first.
-/// Log dirs that contain a `hidden.txt` marker (removed from the list by the user) are skipped.
+/// Hidden records are included with `hidden = true` so the UI can show them greyed out and restore them one by one.
 pub fn list_history(limit: usize) -> Vec<HistoryItem> {
     let logs = data_dir().join("logs");
     let mut out: Vec<HistoryItem> = Vec::new();
     if let Ok(rd) = fs::read_dir(&logs) {
         for e in rd.flatten() {
-            if e.path().join("hidden.txt").exists() {
-                continue;
-            }
             let p = e.path().join("receipt.json");
             let Ok(txt) = fs::read_to_string(&p) else {
                 continue;
@@ -315,6 +315,7 @@ pub fn list_history(limit: usize) -> Vec<HistoryItem> {
             let Ok(r) = serde_json::from_str::<LastReceipt>(&txt) else {
                 continue;
             };
+            let hidden = e.path().join("hidden.txt").exists();
             out.push(HistoryItem {
                 timestamp: r.timestamp.clone(),
                 old_path: r.old_path.clone(),
@@ -324,6 +325,7 @@ pub fn list_history(limit: usize) -> Vec<HistoryItem> {
                 undone: r.undone,
                 cross_volume: r.cross_volume,
                 log_dir: r.log_dir.clone(),
+                hidden,
             });
         }
     }
@@ -362,6 +364,172 @@ pub fn hide_all_history() -> Result<usize, String> {
         hidden += 1;
     }
     Ok(hidden)
+}
+
+/// Counts migration logs currently hidden from the history list.
+pub fn hidden_history_count() -> usize {
+    hidden_history_count_in(&data_dir().join("logs"))
+}
+
+fn hidden_history_count_in(logs: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(logs) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let dir = e.path();
+            dir.is_dir() && dir.join("receipt.json").is_file() && dir.join("hidden.txt").exists()
+        })
+        .count()
+}
+
+/// Restores every hidden migration record to the history list (removes `hidden.txt` markers).
+pub fn restore_hidden_history() -> Result<usize, String> {
+    restore_hidden_history_in(&data_dir().join("logs"))
+}
+
+fn restore_hidden_history_in(logs: &Path) -> Result<usize, String> {
+    if !logs.is_dir() {
+        return Ok(0);
+    }
+    let rd = fs::read_dir(logs).map_err(|e| format!("读取迁移记录失败: {}", e))?;
+    let mut restored = 0usize;
+    for e in rd.flatten() {
+        let dir = e.path();
+        let marker = dir.join("hidden.txt");
+        if !dir.is_dir() || !dir.join("receipt.json").is_file() || !marker.exists() {
+            continue;
+        }
+        fs::remove_file(&marker).map_err(|e| format!("恢复记录失败: {}", e))?;
+        restored += 1;
+    }
+    Ok(restored)
+}
+
+/// Restores one hidden migration record to the history list (removes its `hidden.txt` marker).
+pub fn restore_hidden_item(log_dir: &str) -> Result<bool, String> {
+    let dir = Path::new(log_dir);
+    if !dir.is_dir() {
+        return Err("该记录的日志文件夹已不存在".into());
+    }
+    if !dir.join("receipt.json").is_file() {
+        return Err("这条迁移记录缺少凭据文件，无法恢复".into());
+    }
+    let marker = dir.join("hidden.txt");
+    if !marker.exists() {
+        return Ok(false);
+    }
+    fs::remove_file(&marker).map_err(|e| format!("恢复记录失败: {}", e))?;
+    Ok(true)
+}
+
+/// Result of clearing the user data directory. Files that could not be removed are listed
+/// while the rest of the directory is still cleaned.
+#[derive(Clone, Debug, Default)]
+pub struct ClearDataReport {
+    pub removed_entries: u64,
+    pub failed_paths: Vec<String>,
+}
+
+/// Deletes all contents of the user data directory (logs, reports, backups, undo stack, cache, settings).
+/// The directory itself is kept so the running app can keep working and can recreate files normally.
+pub fn clear_all_user_data() -> Result<ClearDataReport, String> {
+    let dir = data_dir();
+    clear_dir_contents(&dir)
+}
+
+fn clear_readonly(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let mut perms = meta.permissions();
+    if !perms.readonly() {
+        return false;
+    }
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms).is_ok()
+}
+
+fn remove_path_robust(path: &Path, failed: &mut Vec<String>) -> bool {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(e) => {
+            failed.push(format!("{}: {}", path.display(), e));
+            return false;
+        }
+    };
+    if meta.file_type().is_dir() {
+        let rd = match fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(_) => {
+                let _ = clear_readonly(path);
+                match fs::read_dir(path) {
+                    Ok(rd) => rd,
+                    Err(e) => {
+                        failed.push(format!("{}: {}", path.display(), e));
+                        return false;
+                    }
+                }
+            }
+        };
+        let mut all_ok = true;
+        for entry in rd {
+            match entry {
+                Ok(e) => {
+                    if !remove_path_robust(&e.path(), failed) {
+                        all_ok = false;
+                    }
+                }
+                Err(e) => {
+                    failed.push(format!("{}: {}", path.display(), e));
+                    all_ok = false;
+                }
+            }
+        }
+        if !all_ok {
+            return false;
+        }
+        if fs::remove_dir(path).is_ok() {
+            return true;
+        }
+        let _ = clear_readonly(path);
+        match fs::remove_dir(path) {
+            Ok(()) => true,
+            Err(e) => {
+                failed.push(format!("{}: {}", path.display(), e));
+                false
+            }
+        }
+    } else {
+        if fs::remove_file(path).is_ok() {
+            return true;
+        }
+        let _ = clear_readonly(path);
+        match fs::remove_file(path) {
+            Ok(()) => true,
+            Err(e) => {
+                failed.push(format!("{}: {}", path.display(), e));
+                false
+            }
+        }
+    }
+}
+
+fn clear_dir_contents(dir: &Path) -> Result<ClearDataReport, String> {
+    let rd = fs::read_dir(dir).map_err(|e| format!("读取数据目录失败: {}", e))?;
+    let mut report = ClearDataReport::default();
+    for e in rd {
+        let e = e.map_err(|err| format!("读取数据目录项失败: {}", err))?;
+        let path = e.path();
+        let mut failed = Vec::new();
+        if remove_path_robust(&path, &mut failed) {
+            report.removed_entries += 1;
+        } else {
+            report.failed_paths.extend(failed);
+        }
+    }
+    Ok(report)
 }
 
 /// Re-scans references that still point at a migrated folder's old location and rewrites
@@ -1021,7 +1189,7 @@ fn execute_migration_core(
         return Err("原文件夹不存在".into());
     }
     if target_parent.is_empty() || !Path::new(&target_parent).is_dir() {
-        return Err("目标父目录不存在".into());
+        return Err("目标位置不存在".into());
     }
     if let Some(reason) = crate::util::target_parent_block_reason(&target_parent) {
         return Err(reason);
@@ -1278,6 +1446,7 @@ fn execute_migration_core(
         serde_json::to_vec_pretty(&receipt).unwrap_or_default(),
     );
     append_log(&log_dir, "迁移完成");
+    append_log(&log_dir, REFERENCE_UPDATE_NOTICE);
     Ok(receipt)
 }
 
@@ -2425,5 +2594,113 @@ mod batch_tests {
             Some(v) => std::env::set_var("LOCALAPPDATA", v),
             None => std::env::remove_var("LOCALAPPDATA"),
         }
+    }
+
+    #[test]
+    fn clear_all_user_data_removes_logs_backups_and_undo() {
+        let base = scratch("clear_data");
+        let dir = base.join("FolderMigrationAssistant");
+        fs::create_dir_all(dir.join("logs").join("2026")).unwrap();
+        fs::write(dir.join("logs").join("2026").join("receipt.json"), "{}").unwrap();
+        fs::create_dir_all(dir.join("exports")).unwrap();
+        fs::write(dir.join("exports").join("history.csv"), "x").unwrap();
+        fs::write(dir.join("undo_stack.json"), "[]").unwrap();
+        let report = clear_dir_contents(&dir).unwrap();
+        assert_eq!(report.removed_entries, 3);
+        assert!(report.failed_paths.is_empty());
+        assert!(dir.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clear_data_clears_readonly_files_and_reports_blocked_ones() {
+        let base = scratch("clear_readonly");
+        let dir = base.join("FolderMigrationAssistant");
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        let ro = dir.join("logs").join("readonly.txt");
+        fs::write(&ro, "readonly").unwrap();
+        let mut perms = fs::metadata(&ro).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro, perms).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = dir.join("locked.txt");
+            let handle = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            let report = clear_dir_contents(&dir).unwrap();
+            assert!(!ro.exists(), "read-only file should be cleared");
+            assert!(!dir.join("logs").exists());
+            assert!(locked.exists());
+            assert!(
+                report.failed_paths.iter().any(|p| p.contains("locked.txt")),
+                "blocked file should be reported: {:?}",
+                report.failed_paths
+            );
+            assert_eq!(report.removed_entries, 1);
+            drop(handle);
+        }
+        #[cfg(not(windows))]
+        {
+            let report = clear_dir_contents(&dir).unwrap();
+            assert!(report.failed_paths.is_empty());
+            assert!(!ro.exists());
+            assert_eq!(report.removed_entries, 1);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_hidden_item_restores_only_that_record() {
+        let base = scratch("restore_one");
+        let logs = base.join("logs");
+        let first = logs.join("first");
+        let second = logs.join("second");
+        for dir in [&first, &second] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("receipt.json"), "{}").unwrap();
+            fs::write(dir.join("hidden.txt"), "removed").unwrap();
+        }
+        let first_s = first.to_string_lossy().to_string();
+        assert!(restore_hidden_item(&first_s).unwrap());
+        assert!(!first.join("hidden.txt").exists());
+        assert!(second.join("hidden.txt").exists());
+        assert_eq!(hidden_history_count_in(&logs), 1);
+        assert!(!restore_hidden_item(&first_s).unwrap());
+        let no_receipt = logs.join("not-a-record");
+        fs::create_dir_all(&no_receipt).unwrap();
+        assert!(restore_hidden_item(&no_receipt.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_hidden_history_restores_marked_records_only() {
+        let base = scratch("restore_hidden");
+        let logs = base.join("logs");
+        let hidden = logs.join("hidden-log");
+        fs::create_dir_all(&hidden).unwrap();
+        fs::write(hidden.join("receipt.json"), "{}").unwrap();
+        fs::write(hidden.join("hidden.txt"), "removed").unwrap();
+        let visible = logs.join("visible-log");
+        fs::create_dir_all(&visible).unwrap();
+        fs::write(visible.join("receipt.json"), "{}").unwrap();
+        let no_receipt = logs.join("not-a-record");
+        fs::create_dir_all(&no_receipt).unwrap();
+        fs::write(no_receipt.join("hidden.txt"), "removed").unwrap();
+
+        assert_eq!(hidden_history_count_in(&logs), 1);
+        assert_eq!(restore_hidden_history_in(&logs).unwrap(), 1);
+        assert!(!hidden.join("hidden.txt").exists());
+        assert!(!visible.join("hidden.txt").exists());
+        assert!(no_receipt.join("hidden.txt").exists());
+        assert_eq!(hidden_history_count_in(&logs), 0);
+        let _ = fs::remove_dir_all(&base);
     }
 }

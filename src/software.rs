@@ -264,7 +264,7 @@ pub fn installed_conflict(folder: &str) -> Option<(String, Vec<String>)> {
     }
     let note = if contains_mode {
         format!(
-            "该文件夹里包含已安装软件的目录：{}。移动父文件夹等于整体移动已安装软件，容易导致更新、卸载、服务或注册表组件失效，因此只允许查看，禁止自动迁移。",
+            "该文件夹里包含已安装软件的目录：{}。移动上级文件夹等于整体移动已安装软件，容易导致更新、卸载、服务或注册表组件失效，因此只允许查看，禁止自动迁移。",
             summarize_names(&names)
         )
     } else {

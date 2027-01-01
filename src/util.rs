@@ -243,6 +243,85 @@ pub fn reveal_in_explorer(path: &str) {
     let _ = Command::new("explorer.exe").arg(&p).spawn();
 }
 
+#[cfg(windows)]
+mod clipboard_win {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const CF_UNICODETEXT: u32 = 13;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: Handle) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: Handle) -> Handle;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+        fn GlobalLock(mem: Handle) -> *mut c_void;
+        fn GlobalUnlock(mem: Handle) -> i32;
+        fn GlobalFree(mem: Handle) -> Handle;
+    }
+
+    pub fn copy_text(text: &str) -> Result<(), String> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        let mut opened = false;
+        for _ in 0..5 {
+            let ok = unsafe { OpenClipboard(std::ptr::null_mut()) };
+            if ok != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            return Err("无法打开剪贴板".into());
+        }
+        let result = (|| -> Result<(), String> {
+            let mem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
+            if mem.is_null() {
+                return Err("无法分配剪贴板内存".into());
+            }
+            let ptr = unsafe { GlobalLock(mem) } as *mut u16;
+            if ptr.is_null() {
+                unsafe { GlobalFree(mem) };
+                return Err("无法写入剪贴板".into());
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                GlobalUnlock(mem);
+                EmptyClipboard();
+                let stored = SetClipboardData(CF_UNICODETEXT, mem);
+                if stored.is_null() {
+                    GlobalFree(mem);
+                    return Err("无法写入剪贴板".into());
+                }
+            }
+            Ok(())
+        })();
+        unsafe { CloseClipboard() };
+        result
+    }
+}
+
+/// Copies UTF-8 text to the Windows clipboard.
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        clipboard_win::copy_text(text)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("无法写入剪贴板".into())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DirStats {
     pub bytes: u64,

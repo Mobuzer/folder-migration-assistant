@@ -585,15 +585,15 @@ export component SetupWindow inherits Window {
             x: 28px;
             y: 72px;
             width: parent.width - 56px;
-            height: 66px;
-            text: root.en ? "This will remove the program and its shortcuts. Migration history, logs, backups and settings in your user data folder are kept." : "将移除程序文件和快捷方式。用户数据目录中的迁移历史、日志、备份和设置会保留。";
+            height: 100px;
+            text: root.en ? "This will remove the program and its shortcuts. Migration history, logs, backups and settings are kept in your user data folder:\n%LOCALAPPDATA%\\FolderMigrationAssistant\nTo remove them completely, delete that folder after uninstalling." : "将移除程序文件和快捷方式。用户数据目录中的迁移历史、日志、备份和设置会保留在：\n%LOCALAPPDATA%\\FolderMigrationAssistant\n如需彻底清除，请在卸载后手动删除该文件夹。";
             font-size: 13px;
             color: #555555;
             wrap: word-wrap;
         }
         Text {
             x: 28px;
-            y: 156px;
+            y: 186px;
             text: root.en ? "Installation folder" : "安装位置";
             font-size: 12px;
             font-weight: 600;
@@ -601,7 +601,7 @@ export component SetupWindow inherits Window {
         }
         Rectangle {
             x: 28px;
-            y: 178px;
+            y: 208px;
             width: parent.width - 56px;
             height: 40px;
             border-radius: 4px;
@@ -622,7 +622,7 @@ export component SetupWindow inherits Window {
         }
         if root.error-text != "" : Text {
             x: 28px;
-            y: 238px;
+            y: 256px;
             width: parent.width - 56px;
             height: 50px;
             text: root.error-text;
@@ -704,6 +704,16 @@ export component SetupWindow inherits Window {
             text: root.en ? "Folder Migration Assistant has been removed from this computer." : "Folder Migration Assistant 已从这台电脑上移除。";
             font-size: 13px;
             color: #555555;
+            wrap: word-wrap;
+        }
+        Text {
+            x: 28px;
+            y: 140px;
+            width: parent.width - 56px;
+            height: 84px;
+            text: root.en ? "Migration history, logs, backups and settings are still in:\n%LOCALAPPDATA%\\FolderMigrationAssistant\nDelete that folder manually if you want to remove them." : "迁移历史、日志、备份和设置仍保存在：\n%LOCALAPPDATA%\\FolderMigrationAssistant\n如需清除，请手动删除该文件夹。";
+            font-size: 12px;
+            color: #666666;
             wrap: word-wrap;
         }
         FlatButton {

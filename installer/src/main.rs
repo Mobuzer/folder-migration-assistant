@@ -30,6 +30,29 @@ fn full_stop(en: bool) -> &'static str {
     if en { "." } else { "。" }
 }
 
+fn lang_id_prefers_english(langid: u16) -> bool {
+    // Primary language ID 0x04 covers all Chinese variants (zh-CN, zh-TW, zh-HK...).
+    (langid & 0x03ff) != 0x04
+}
+
+#[cfg(windows)]
+fn system_ui_language_id() -> u16 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    unsafe { GetUserDefaultUILanguage() }
+}
+
+#[cfg(not(windows))]
+fn system_ui_language_id() -> u16 {
+    0x0409
+}
+
+fn system_prefers_english() -> bool {
+    lang_id_prefers_english(system_ui_language_id())
+}
+
 fn hidden(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -293,7 +316,7 @@ fn do_install(
     let dir_text = dir.to_string_lossy().to_string();
     let uninst_cmd = format!("\"{}\" --uninstall", uninst_path.display());
     reg_add(UNINSTALL_KEY, "DisplayName", "REG_SZ", "Folder Migration Assistant")?;
-    reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", "0.1.1")?;
+    reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", "0.2.0")?;
     reg_add(UNINSTALL_KEY, "InstallLocation", "REG_SZ", &dir_text)?;
     reg_add(UNINSTALL_KEY, "DisplayIcon", "REG_SZ", &format!("{},0", exe_path.display()))?;
     reg_add(UNINSTALL_KEY, "UninstallString", "REG_SZ", &uninst_cmd)?;
@@ -359,12 +382,13 @@ fn schedule_dir_delete(dir: &Path) {
 
 fn schedule_self_delete() {
     if let Ok(exe) = env::current_exe() {
+        let q = exe.display().to_string().replace('\'', "''");
         let script = format!(
-            "ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"",
-            exe.display()
+            "$p='{}'; for($i=0;$i -lt 60;$i++){{ try{{ Remove-Item -LiteralPath $p -Force -ErrorAction Stop; break }}catch{{ Start-Sleep -Milliseconds 500 }} }}",
+            q
         );
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/C", &script]);
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
         cmd.current_dir(std::env::temp_dir());
         hidden(&mut cmd);
         let _ = cmd.spawn();
@@ -585,7 +609,7 @@ fn main() {
         .or_else(|| {
             reg_query(APP_KEY, "InstallLanguage").map(|v| v.eq_ignore_ascii_case("en"))
         })
-        .unwrap_or(false);
+        .unwrap_or_else(system_prefers_english);
     ui.set_en(initial_en);
     if uninstall {
         ui.set_page(3);
@@ -732,4 +756,20 @@ fn main() {
     }
 
     let _ = ui.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_id_detection_matches_chinese_and_other_locales() {
+        assert!(!lang_id_prefers_english(0x0804)); // zh-CN
+        assert!(!lang_id_prefers_english(0x0404)); // zh-TW
+        assert!(!lang_id_prefers_english(0x0c04)); // zh-HK
+        assert!(lang_id_prefers_english(0x0409)); // en-US
+        assert!(lang_id_prefers_english(0x0809)); // en-GB
+        assert!(lang_id_prefers_english(0x0411)); // ja-JP
+        assert!(lang_id_prefers_english(0x0407)); // de-DE
+    }
 }

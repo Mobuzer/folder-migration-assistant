@@ -2,6 +2,7 @@
 mod handles;
 mod migrate;
 mod refs;
+mod single_instance;
 mod software;
 mod update;
 mod util;
@@ -21,16 +22,18 @@ use handles::{
     enumerate_file_handles, occupants_for_folder, occupied_folders_on_drive, OccupantInfo,
 };
 use migrate::{
-    execute_batch_with_progress, execute_migration_with_progress, has_pending_undo,
-    hide_all_history, hide_history_item, latest_undo_group, list_history, preview_batch,
-    preview_migration, repair_references, report_file, undo_last_migration, MigrationPlan,
+    clear_all_user_data, execute_batch_with_progress, execute_migration_with_progress,
+    has_pending_undo, hidden_history_count, hide_all_history, hide_history_item,
+    latest_undo_group, list_history, preview_batch, preview_migration, repair_references,
+    report_file, restore_hidden_history, restore_hidden_item, undo_last_migration, MigrationPlan,
+    REFERENCE_UPDATE_NOTICE,
 };
 use refs::{choose_folder_dialog, scan_references, RefItem};
 use software::{SoftwareInfo, SoftwareUse as SwUse};
 use util::{
-    clean_path_string, data_dir, dir_stats, disk_space_bytes, display_name, drive_letter,
-    format_size, free_space_bytes, list_drives, path_to_string, reveal_in_explorer, risk_info,
-    same_path,
+    clean_path_string, copy_to_clipboard, data_dir, dir_stats, disk_space_bytes, display_name,
+    drive_letter, format_size, free_space_bytes, list_drives, path_to_string, reveal_in_explorer,
+    risk_info, same_path,
 };
 
 slint::include_modules!();
@@ -86,7 +89,7 @@ fn current_state() -> Rc<AppState> {
     STATE.with(|s| s.borrow().as_ref().cloned().expect("app state"))
 }
 
-fn drive_chip_from_space(label: &str, space: Option<(u64, u64)>) -> DriveChip {
+fn drive_chip_from_space(label: &str, space: Option<(u64, u64)>, selected: bool) -> DriveChip {
     let (free, total) = match space {
         Some((f, t)) if t > 0 => (f.min(t), t),
         _ => (0, 0),
@@ -105,21 +108,31 @@ fn drive_chip_from_space(label: &str, space: Option<(u64, u64)>) -> DriveChip {
         label: label.into(),
         free_text: free_text.into(),
         used_ratio,
+        selected,
     }
 }
 
-fn drive_chips() -> Vec<DriveChip> {
+fn drive_is_active(label: &str, active: &str) -> bool {
+    match (drive_letter(label), drive_letter(active)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn drive_chips(active: &str) -> Vec<DriveChip> {
     list_drives()
         .into_iter()
         .map(|d| {
             let space = disk_space_bytes(&d);
-            drive_chip_from_space(&d, space)
+            let selected = drive_is_active(&d, active);
+            drive_chip_from_space(&d, space, selected)
         })
         .collect()
 }
 
 fn apply_drive_chips(ui: &AppWindow) {
-    ui.set_drives(ModelRc::from(Rc::new(VecModel::from(drive_chips()))));
+    let active = ui.get_active_drive().to_string();
+    ui.set_drives(ModelRc::from(Rc::new(VecModel::from(drive_chips(&active)))));
 }
 
 /// "After migration" text for a target-drive quick-pick card.
@@ -260,6 +273,7 @@ struct AppState {
     history_query: RefCell<String>,
     sort_mode: Cell<i32>,
     pending_update: RefCell<Option<update::UpdateInfo>>,
+    copy_feedback_seq: Cell<u64>,
 }
 
 fn size_key(path: &str) -> String {
@@ -780,22 +794,51 @@ fn history_item_matches(h: &migrate::HistoryItem, query: &str) -> bool {
 
 fn apply_history_filter(st: &Rc<AppState>) {
     let query = st.history_query.borrow().clone();
+    let show_hidden = st.ui.get_history_show_hidden();
     let all = st.history_all.borrow();
-    let shown: Vec<migrate::HistoryItem> = all
-        .iter()
-        .filter(|h| history_item_matches(h, &query))
-        .cloned()
-        .collect();
+    let mut shown: Vec<migrate::HistoryItem> = Vec::new();
+    let mut total_visible = 0usize;
+    let mut match_count = 0usize;
+    for h in all.iter() {
+        let matches = history_item_matches(h, &query);
+        if !h.hidden {
+            total_visible += 1;
+            if matches {
+                match_count += 1;
+            }
+        }
+        if matches && (show_hidden || !h.hidden) {
+            shown.push(h.clone());
+        }
+    }
     st.ui.set_history(ModelRc::from(Rc::new(VecModel::from(
         history_rows_to_ui(&shown),
     ))));
-    st.ui.set_history_total(all.len() as i32);
+    st.ui.set_history_total(total_visible as i32);
+    st.ui.set_history_match_count(match_count as i32);
 }
 
 fn reload_history(st: &Rc<AppState>) {
     let items = list_history(30);
     *st.history_all.borrow_mut() = items;
+    st.ui
+        .set_history_hidden_count(hidden_history_count() as i32);
     apply_history_filter(st);
+}
+
+fn refresh_data_dir_info(st: &Rc<AppState>) {
+    let dir = data_dir();
+    let path = path_to_string(&dir);
+    let size = format_size(dir_stats(&dir).map(|s| s.bytes).unwrap_or(0));
+    st.ui.set_data_dir_info(
+        format!(
+            "数据目录：{}（约 {}；卸载不会删除，可手动删除整个文件夹清理）",
+            path, size
+        )
+        .into(),
+    );
+    st.ui
+        .set_data_dir_summary(format!("数据目录：{}（当前约 {}）", path, size).into());
 }
 
 fn history_rows_to_ui(items: &[migrate::HistoryItem]) -> Vec<HistoryRow> {
@@ -829,6 +872,7 @@ fn history_rows_to_ui(items: &[migrate::HistoryItem]) -> Vec<HistoryRow> {
                 undone: h.undone,
                 log_dir: h.log_dir.clone().into(),
                 can_repair,
+                hidden: h.hidden,
             }
         })
         .collect()
@@ -1073,14 +1117,14 @@ fn validate_batch_target(selected: &[String], parent: &str) -> (String, bool, St
         return (
             parent,
             false,
-            "目标父文件夹不存在或不可用，请检查路径".to_string(),
+            "目标文件夹不存在或不可用，请检查路径".to_string(),
         );
     }
     if selected.len() == 1 && same_path(&compute_final(&selected[0], &parent), &selected[0]) {
         return (
             parent,
             false,
-            "目标位置与原位置相同，请更换目标父文件夹".to_string(),
+            "目标位置与原位置相同，请更换目标文件夹".to_string(),
         );
     }
     (parent, true, String::new())
@@ -1457,7 +1501,7 @@ fn batch_confirm_summary(plans: &[MigrationPlan], parent: &str) -> Vec<String> {
         )
     };
     vec![
-        format!("共 {} 个文件夹 → 目标父文件夹：{}", plans.len(), parent),
+        format!("共 {} 个文件夹 → 目标文件夹：{}", plans.len(), parent),
         format!(
             "合计约 {}（{} 个文件、{} 个子文件夹）· {}",
             format_size(total_bytes),
@@ -1492,6 +1536,13 @@ fn start_select(st: Rc<AppState>, path: String) {
     if !Path::new(&path).is_dir() {
         show_result(&st, "无法打开", "所选路径不存在或不是文件夹。", false);
         return;
+    }
+    if let Some(letter) = drive_letter(&path) {
+        let active = format!("{}:\\", letter.to_ascii_uppercase());
+        if st.ui.get_active_drive() != active {
+            st.ui.set_active_drive(active.into());
+            apply_drive_chips(&st.ui);
+        }
     }
     *st.current_folder.borrow_mut() = Some(path.clone());
     let remembered_parent = st.ui.get_target_parent().to_string();
@@ -1628,14 +1679,14 @@ fn start_select(st: Rc<AppState>, path: String) {
     });
 }
 
-/// Rough pixel height for the result dialog text (width 540, font 13, line-height 1.4).
+/// Rough pixel height for the result dialog text (width 660, font 13, line-height 1.4).
 /// Slint's own preferred-height is unreliable inside the scrollable area, so we
 /// estimate it here to avoid a big empty gap above short messages.
 fn estimate_result_height(msg: &str) -> i32 {
     const FONT: f32 = 13.0;
-    // 偏保守估算：实际可用宽度小于 540px（滚动条/边距），中文标点与英文字符按更宽计，
+    // 偏保守估算：实际可用宽度小于 660px（滚动条/边距），中文标点与英文字符按更宽计，
     // 宁可多留一点空白，也避免最后一行或日志路径被裁掉。
-    const MAX_W: f32 = 460.0;
+    const MAX_W: f32 = 560.0;
     let mut lines = 0usize;
     for para in msg.split('\n') {
         let mut w = 0.0f32;
@@ -1651,10 +1702,110 @@ fn show_result(st: &AppState, title: &str, message: &str, ok: bool) {
     st.ui.set_result_title(title.into());
     st.ui.set_result_message(message.into());
     st.ui.set_result_text_height(estimate_result_height(message));
+    st.ui.set_result_notice("".into());
+    st.ui.set_result_copy_feedback("".into());
+    st.ui.set_result_clear_failed(false);
     st.ui.set_result_ok(ok);
     st.ui.set_result_log_dir("".into());
     st.ui.set_result_open_path("".into());
     st.ui.set_result_open(true);
+}
+
+fn show_result_with_notice(st: &AppState, title: &str, message: &str, ok: bool) {
+    show_result(st, title, message, ok);
+    st.ui.set_result_notice(REFERENCE_UPDATE_NOTICE.into());
+}
+
+fn set_copy_feedback(st: &Rc<AppState>, text: String, seconds: u64) {
+    let seq = st.copy_feedback_seq.get().wrapping_add(1);
+    st.copy_feedback_seq.set(seq);
+    st.ui.set_result_copy_feedback(text.clone().into());
+    let ui_weak = st.ui.as_weak();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(seconds));
+        let _ = slint::invoke_from_event_loop(move || {
+            if ui_weak.upgrade().is_none() {
+                return;
+            }
+            let st_ui = current_state();
+            if st_ui.copy_feedback_seq.get() == seq
+                && st_ui.ui.get_result_copy_feedback().as_str() == text
+            {
+                st_ui.ui.set_result_copy_feedback("".into());
+            }
+        });
+    });
+}
+
+fn start_clear_user_data(st: Rc<AppState>) {
+    if st.ui.get_busy() {
+        return;
+    }
+    st.ui.set_history_clear_data_open(false);
+    st.ui.set_busy_text("正在清理全部用户数据…".into());
+    st.ui.set_busy(true);
+    let ui_weak = st.ui.as_weak();
+    let before_bytes = dir_stats(&data_dir()).map(|s| s.bytes).unwrap_or(0);
+    std::thread::spawn(move || {
+        let res = clear_all_user_data();
+        let _ = slint::invoke_from_event_loop(move || {
+            if ui_weak.upgrade().is_none() {
+                return;
+            }
+            let st_ui = current_state();
+            let ui = st_ui.ui.clone();
+            ui.set_busy(false);
+            match res {
+                Ok(report) => {
+                    ui.set_history_show_hidden(false);
+                    reload_history(&st_ui);
+                    ui.set_can_undo(false);
+                    st_ui.software_all.borrow_mut().clear();
+                    refresh_data_dir_info(&st_ui);
+                    if report.failed_paths.is_empty() {
+                        ui.set_status_text(
+                            "已清理全部用户数据（日志、备份与撤销记录已删除）".into(),
+                        );
+                        show_result(
+                            &st_ui,
+                            "已清理全部用户数据",
+                            &format!(
+                                "已删除数据目录中的全部内容（清理前约 {}），包括迁移日志、报告、导出记录、引用备份、撤销记录、软件图标缓存和界面设置。\n\n已经迁移好的文件夹本身不受影响；之前迁移的文件夹现在无法再一键撤销，但可重新开始新的迁移。",
+                                format_size(before_bytes)
+                            ),
+                            true,
+                        );
+                    } else {
+                        let total_failed = report.failed_paths.len();
+                        let shown: Vec<String> =
+                            report.failed_paths.iter().take(12).cloned().collect();
+                        let mut list = shown.join("\n");
+                        if total_failed > 12 {
+                            list.push_str(&format!("\n… 另有 {} 项未列出", total_failed - 12));
+                        }
+                        ui.set_status_text("部分用户数据未能清理（其余内容已删除）".into());
+                        show_result(
+                            &st_ui,
+                            "部分用户数据未能清理",
+                            &format!(
+                                "已删除 {} 项数据（清理前约 {}），但有 {} 项无法删除，可能正被其他程序占用或没有权限：\n\n{}\n\n其余数据已继续清理。请关闭占用这些文件的程序后点击“重试清理”，或手动打开数据目录删除以上项目。",
+                                report.removed_entries,
+                                format_size(before_bytes),
+                                total_failed,
+                                list
+                            ),
+                            false,
+                        );
+                        ui.set_result_clear_failed(true);
+                    }
+                }
+                Err(e) => {
+                    ui.set_status_text(format!("清理用户数据失败：{}", e).into());
+                    show_result(&st_ui, "清理用户数据失败", &e, false);
+                }
+            }
+        });
+    });
 }
 
 fn build_plan_lines(plan: &MigrationPlan) -> (Vec<PlanLine>, String, bool) {
@@ -1969,6 +2120,9 @@ fn start_migration_progress(
 }
 
 fn main() {
+    if !single_instance::acquire() {
+        return;
+    }
     let all_rows: Vec<FolderRow> = default_rows().into_iter().map(|r| r.into_row()).collect();
     let model = Rc::new(VecModel::from(all_rows.clone()));
     let view_model = Rc::new(VecModel::from(all_rows));
@@ -2024,6 +2178,7 @@ fn main() {
         history_query: RefCell::new(String::new()),
         sort_mode: Cell::new(0),
         pending_update: RefCell::new(None),
+        copy_feedback_seq: Cell::new(0),
     });
     ui.set_version_text(format!("v{}", update::CURRENT_VERSION).into());
 
@@ -2226,7 +2381,10 @@ fn main() {
                 return;
             }
             let drive = clean_path_string(&drive_s);
+            st.ui.set_active_drive(drive.clone().into());
+            apply_drive_chips(&st.ui);
             st.ui.set_busy_text(format!("正在扫描 {} 的占用情况…", drive).into());
+            st.ui.set_busy_inline(true);
             st.ui.set_busy(true);
             st.ui.set_status_text(format!("正在扫描 {}，请稍候…", drive).into());
             let ui_weak = st.ui.as_weak();
@@ -2244,6 +2402,7 @@ fn main() {
                     let st_ui = current_state();
                     let ui = st_ui.ui.clone();
                     ui.set_busy(false);
+                    ui.set_busy_inline(false);
                     match res {
                         Ok(rows) => {
                             let n = rows.len();
@@ -2505,7 +2664,7 @@ fn main() {
             let folders = st.batch_selected.borrow().clone();
             let parent = clean_path_string(parent_s.as_str());
             if folders.is_empty() || parent.is_empty() {
-                show_result(&st, "无法预演", "请先勾选文件夹并选择目标父文件夹。", false);
+                show_result(&st, "无法预演", "请先勾选文件夹并选择目标文件夹。", false);
                 return;
             }
             let (_, target_ready, target_error) = validate_batch_target(&folders, &parent);
@@ -2594,7 +2753,7 @@ fn main() {
     {
         ui.on_choose_target_folder(move || {
             choose_folder_async(
-                "选择目标父文件夹（原文件夹会放到这个文件夹里面）",
+                "选择目标文件夹（原文件夹会放到这个文件夹里面）",
                 |st, p| {
                     if let Some(p) = p {
                         st.ui.set_target_parent(p.clone().into());
@@ -2798,14 +2957,20 @@ fn main() {
                                     err,
                                     done.len()
                                 ));
+                                msg.push_str("\n\n");
                                 if !last_log.is_empty() {
-                                    msg.push_str(&format!("\n日志与备份：{}", last_log));
+                                    msg.push_str(&format!("日志与备份目录：\n{}", last_log));
                                 }
                                 ui.set_status_text(
                                     format!("批量迁移已在 {} 处停止", display_name(&bad_folder))
                                         .into(),
                                 );
-                                show_result(&st_ui, "批量迁移完成一部分", &msg, false);
+                                show_result_with_notice(
+                                    &st_ui,
+                                    "批量迁移完成一部分",
+                                    &msg,
+                                    false,
+                                );
                                 ui.set_result_log_dir(last_log.into());
                                 ui.set_result_open_path(parent.into());
                             }
@@ -2827,13 +2992,13 @@ fn main() {
                                 ));
                             }
                             if !last_log.is_empty() {
-                                msg.push_str(&format!("\n\n日志与备份：{}", last_log));
+                                msg.push_str(&format!("\n\n日志与备份目录：\n{}", last_log));
                             }
                             msg.push_str("\n可用底部“撤销上次迁移”一次全部恢复。");
                             ui.set_status_text(
                                 format!("批量迁移完成：{} 个文件夹", done.len()).into(),
                             );
-                            show_result(&st_ui, "批量迁移完成", &msg, true);
+                            show_result_with_notice(&st_ui, "批量迁移完成", &msg, true);
                             ui.set_result_log_dir(last_log.into());
                             ui.set_result_open_path(parent.into());
                         }
@@ -2909,7 +3074,7 @@ fn main() {
                                 if !receipt.warnings.is_empty() {
                                     msg.push_str(&format!("\n\n注意：{}", receipt.warnings.join("；")));
                                 }
-                                msg.push_str(&format!("\n\n日志与备份：{}", receipt.log_dir));
+                                msg.push_str(&format!("\n\n日志与备份目录：\n{}", receipt.log_dir));
                                 msg.push_str("\n可用底部“撤销上次迁移”一键恢复。");
                                 ui.set_can_undo(true);
                                 retarget_row(&st_ui.model, &receipt.old_path, &receipt.new_path);
@@ -2918,7 +3083,7 @@ fn main() {
                                 *st_ui.current_folder.borrow_mut() = Some(receipt.new_path.clone());
                                 st_ui.pending_rescan.set(true);
                                 ui.set_status_text(format!("迁移完成：{}", receipt.new_path).into());
-                                show_result(&st_ui, "迁移完成", &msg, true);
+                                show_result_with_notice(&st_ui, "迁移完成", &msg, true);
                                 ui.set_result_log_dir(receipt.log_dir.clone().into());
                                 ui.set_result_open_path(receipt.new_path.clone().into());
                                 if let Some(pp) = Path::new(&receipt.new_path).parent() {
@@ -3184,7 +3349,7 @@ fn main() {
                 .history_all
                 .borrow()
                 .iter()
-                .filter(|h| history_item_matches(h, &query))
+                .filter(|h| !h.hidden && history_item_matches(h, &query))
                 .cloned()
                 .collect();
             if items.is_empty() {
@@ -3218,7 +3383,12 @@ fn main() {
             if st.ui.get_busy() {
                 return;
             }
-            let count = st.history_all.borrow().len();
+            let count = st
+                .history_all
+                .borrow()
+                .iter()
+                .filter(|h| !h.hidden)
+                .count();
             if count == 0 {
                 return;
             }
@@ -3239,7 +3409,7 @@ fn main() {
                 return;
             }
             st.ui.set_history_clear_open(false);
-            st.ui.set_busy_text("正在清空迁移记录列表…".into());
+            st.ui.set_busy_text("正在从列表隐藏迁移记录…".into());
             st.ui.set_busy(true);
             let ui_weak = st.ui.as_weak();
             std::thread::spawn(move || {
@@ -3253,28 +3423,155 @@ fn main() {
                     ui.set_busy(false);
                     match res {
                         Ok(count) => {
+                            ui.set_history_show_hidden(false);
                             reload_history(&st_ui);
                             ui.set_status_text(
-                                format!("已清空 {} 条迁移记录（日志和备份文件仍保留）", count)
+                                format!("已从列表隐藏 {} 条迁移记录（日志和备份仍保留）", count)
                                     .into(),
                             );
                             show_result(
                                 &st_ui,
-                                "已清空迁移记录",
+                                "已从列表隐藏记录",
                                 &format!(
-                                    "已从列表隐藏 {} 条迁移记录。\n\n日志文件夹、报告、引用备份和“撤销上次迁移”能力都仍然保留，需要时可在数据目录的 logs 文件夹中查找。",
+                                    "已从列表隐藏 {} 条迁移记录。\n\n日志文件夹、报告、引用备份和“撤销上次迁移”能力都仍然保留，需要时可在数据目录的 logs 文件夹中查找；如需彻底删除请使用“清理数据…”。",
                                     count
                                 ),
                                 true,
                             );
                         }
                         Err(e) => {
-                            ui.set_status_text(format!("清空记录失败：{}", e).into());
-                            show_result(&st_ui, "清空记录失败", &e, false);
+                            ui.set_status_text(format!("隐藏记录失败：{}", e).into());
+                            show_result(&st_ui, "隐藏记录失败", &e, false);
                         }
                     }
                 });
             });
+        });
+    }
+
+    // restore-hidden-history
+    {
+        let st = state.clone();
+        ui.on_restore_hidden_history(move || {
+            if st.ui.get_busy() {
+                return;
+            }
+            st.ui.set_busy_text("正在恢复已隐藏的迁移记录…".into());
+            st.ui.set_busy(true);
+            let ui_weak = st.ui.as_weak();
+            std::thread::spawn(move || {
+                let res = restore_hidden_history();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if ui_weak.upgrade().is_none() {
+                        return;
+                    }
+                    let st_ui = current_state();
+                    let ui = st_ui.ui.clone();
+                    ui.set_busy(false);
+                    match res {
+                        Ok(count) => {
+                            if hidden_history_count() == 0 {
+                                ui.set_history_show_hidden(false);
+                            }
+                            reload_history(&st_ui);
+                            refresh_data_dir_info(&st_ui);
+                            if count > 0 {
+                                ui.set_status_text(
+                                    format!("已恢复显示 {} 条迁移记录", count).into(),
+                                );
+                                show_result(
+                                    &st_ui,
+                                    "已恢复隐藏记录",
+                                    &format!(
+                                        "已恢复显示 {} 条迁移记录。\n\n日志与备份原本就未删除，现在它们重新出现在迁移记录列表中。",
+                                        count
+                                    ),
+                                    true,
+                                );
+                            } else {
+                                ui.set_status_text("没有需要恢复的隐藏记录".into());
+                            }
+                        }
+                        Err(e) => {
+                            ui.set_status_text(format!("恢复隐藏记录失败：{}", e).into());
+                            show_result(&st_ui, "恢复隐藏记录失败", &e, false);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    // toggle-history-hidden / restore-hidden-item
+    {
+        let st = state.clone();
+        ui.on_toggle_history_hidden(move || {
+            let next = !st.ui.get_history_show_hidden();
+            st.ui.set_history_show_hidden(next);
+            apply_history_filter(&st);
+        });
+    }
+    {
+        let st = state.clone();
+        ui.on_restore_hidden_item(move |log_dir| {
+            if st.ui.get_busy() {
+                return;
+            }
+            match restore_hidden_item(log_dir.as_str()) {
+                Ok(true) => {
+                    if hidden_history_count() == 0 {
+                        st.ui.set_history_show_hidden(false);
+                    }
+                    reload_history(&st);
+                    refresh_data_dir_info(&st);
+                    st.ui
+                        .set_status_text("已恢复显示该条迁移记录".into());
+                }
+                Ok(false) => {
+                    reload_history(&st);
+                    st.ui
+                        .set_status_text("这条记录已显示在列表中".into());
+                }
+                Err(e) => {
+                    st.ui
+                        .set_status_text(format!("恢复记录失败：{}", e).into());
+                    show_result(&st, "恢复隐藏记录失败", &e, false);
+                }
+            }
+        });
+    }
+
+    // ask-clear-data / cancel-clear-data / confirm-clear-data
+    {
+        let st = state.clone();
+        ui.on_ask_clear_data(move || {
+            if st.ui.get_busy() {
+                return;
+            }
+            refresh_data_dir_info(&st);
+            st.ui.set_history_clear_data_open(true);
+        });
+    }
+    {
+        let st = state.clone();
+        ui.on_cancel_clear_data(move || {
+            st.ui.set_history_clear_data_open(false);
+        });
+    }
+    {
+        let st = state.clone();
+        ui.on_confirm_clear_data(move || {
+            start_clear_user_data(st.clone());
+        });
+    }
+    {
+        let st = state.clone();
+        ui.on_retry_clear_data(move || {
+            if st.ui.get_busy() {
+                return;
+            }
+            st.ui.set_result_open(false);
+            start_clear_user_data(st.clone());
         });
     }
 
@@ -3287,8 +3584,19 @@ fn main() {
             }
             st.history_query.borrow_mut().clear();
             st.ui.set_history_query("".into());
+            st.ui.set_history_show_hidden(false);
             reload_history(&st);
+            refresh_data_dir_info(&st);
             st.ui.set_history_open(true);
+        });
+    }
+
+    // open-data-dir
+    {
+        ui.on_open_data_dir(move || {
+            let dir = data_dir();
+            let _ = fs::create_dir_all(&dir);
+            reveal_in_explorer(&path_to_string(&dir));
         });
     }
 
@@ -3323,6 +3631,28 @@ fn main() {
     {
         ui.on_reveal_log(move |path| {
             reveal_in_explorer(path.as_str());
+        });
+    }
+
+    // copy-log-path
+    {
+        let st = state.clone();
+        ui.on_copy_log_path(move |path| {
+            let p = clean_path_string(path.as_str());
+            if p.is_empty() {
+                return;
+            }
+            match copy_to_clipboard(&p) {
+                Ok(()) => {
+                    set_copy_feedback(&st, "已复制日志路径".into(), 2);
+                    st.ui.set_status_text("已复制日志路径".into());
+                }
+                Err(e) => {
+                    let msg = format!("复制失败：{}", e);
+                    set_copy_feedback(&st, msg.clone(), 3);
+                    st.ui.set_status_text(msg.into());
+                }
+            }
         });
     }
 
@@ -3485,6 +3815,7 @@ mod tests {
             undone,
             cross_volume,
             log_dir: String::new(),
+            hidden: false,
         }
     }
 
@@ -3560,6 +3891,7 @@ mod tests {
             undone: true,
             cross_volume: true,
             log_dir: "C:\\logs\\run".to_string(),
+            hidden: false,
         };
         let csv = build_history_csv(&[item]);
         assert!(csv.starts_with('\u{feff}'));
@@ -3576,18 +3908,24 @@ mod tests {
     #[test]
     fn drive_chip_formats_free_space_and_used_ratio() {
         let one_gb = 1024u64 * 1024 * 1024;
-        let chip = drive_chip_from_space("C:\\", Some((25 * one_gb, 100 * one_gb)));
+        let chip = drive_chip_from_space("C:\\", Some((25 * one_gb, 100 * one_gb)), true);
         assert_eq!(chip.label, "C:\\");
         assert_eq!(chip.free_text, "余 25.00 GB");
         assert!((chip.used_ratio - 0.75).abs() < 0.001);
+        assert!(chip.selected);
 
-        let unknown = drive_chip_from_space("Z:\\", None);
+        let unknown = drive_chip_from_space("Z:\\", None, false);
         assert_eq!(unknown.free_text, "容量未知");
         assert_eq!(unknown.used_ratio, 0.0);
+        assert!(!unknown.selected);
 
-        let clamped = drive_chip_from_space("D:\\", Some((200 * one_gb, 100 * one_gb)));
+        let clamped = drive_chip_from_space("D:\\", Some((200 * one_gb, 100 * one_gb)), false);
         assert!((clamped.used_ratio - 0.0).abs() < 0.001);
         assert_eq!(clamped.free_text, "余 100.00 GB");
+        assert!(drive_is_active("C:\\", "C:\\"));
+        assert!(drive_is_active("C:\\", "c:\\Users\\Pinsiyan"));
+        assert!(!drive_is_active("C:\\", "D:\\"));
+        assert!(!drive_is_active("C:\\", ""));
     }
 
     #[test]

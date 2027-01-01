@@ -94,16 +94,31 @@ try {{
     $final = [string]$page.BaseResponse.ResponseUri.AbsoluteUri
     $tag = ''
     if ($final -match '/tag/(v[0-9][^/?#]*)') {{ $tag = $Matches[1] }} else {{ throw 'cannot resolve latest release tag' }}
-    $assets = New-Object System.Collections.ArrayList
-    $html = (Invoke-WebRequest -Uri "https://github.com/$repo/releases/expanded_assets/$tag" -UseBasicParsing).Content
+    $html = $page.Content
     if ($html -is [byte[]]) {{ $html = [System.Text.Encoding]::UTF8.GetString($html) }}
-    foreach ($m in [regex]::Matches($html, 'href="([^"]*/releases/download/[^"]+)"')) {{
+    $body = ''
+    $mb = [regex]::Match($html, '(?s)<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>')
+    if ($mb.Success) {{
+        $b = $mb.Groups[1].Value
+        $b = [regex]::Replace($b, '(?i)<br\s*/?>', "`n")
+        $b = [regex]::Replace($b, '(?i)</(p|h[1-6]|li|ul|ol|pre|blockquote)>', "`n")
+        $b = [regex]::Replace($b, '(?i)<li[^>]*>', '- ')
+        $b = [regex]::Replace($b, '<[^>]+>', '')
+        $b = [System.Net.WebUtility]::HtmlDecode($b)
+        $b = $b.Replace("`r`n", "`n")
+        $b = [regex]::Replace($b, "\n{{3,}}", "`n`n").Trim()
+        $body = $b
+    }}
+    $assets = New-Object System.Collections.ArrayList
+    $asset_html = (Invoke-WebRequest -Uri "https://github.com/$repo/releases/expanded_assets/$tag" -UseBasicParsing).Content
+    if ($asset_html -is [byte[]]) {{ $asset_html = [System.Text.Encoding]::UTF8.GetString($asset_html) }}
+    foreach ($m in [regex]::Matches($asset_html, 'href="([^"]*/releases/download/[^"]+)"')) {{
         $href = $m.Groups[1].Value.Replace('&amp;', '&')
         if ($href.StartsWith('/')) {{ $href = 'https://github.com' + $href }}
         $name = $href.Substring($href.LastIndexOf('/') + 1)
         [void]$assets.Add([ordered]@{{ name = [System.Uri]::UnescapeDataString($name); url = $href; size = 0; sha256 = '' }})
     }}
-    $out = [ordered]@{{ tag = $tag; name = $tag; body = ''; html_url = "https://github.com/$repo/releases/tag/$tag"; assets = @($assets) }}
+    $out = [ordered]@{{ tag = $tag; name = $tag; body = $body; html_url = "https://github.com/$repo/releases/tag/$tag"; assets = @($assets) }}
 }}
 $out | ConvertTo-Json -Depth 6
 "#,
@@ -379,6 +394,7 @@ mod tests {
         let info = check_latest().expect("check latest");
         assert!(info.tag.starts_with('v'));
         assert!(setup_asset(&info).is_some());
+        assert!(!info.body.trim().is_empty(), "release notes should be present");
     }
 
     #[test]
